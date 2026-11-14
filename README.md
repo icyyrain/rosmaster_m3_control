@@ -51,7 +51,7 @@ ssh jetson@192.168.2.4
 出现密码提示后输入 `yahboom`。如果 `.4` 不通，可以在确认网卡配置正确后再尝试
 `192.168.2.3`。
 
-返回公司内网前，双击 `company-mode.cmd` 恢复 DHCP。`network-status.cmd` 只查看
+接回普通有线网络时，双击 `dhcp-mode.cmd` 恢复 IP 和 DNS 自动获取（网络需提供 DHCP）。`network-status.cmd` 只查看
 配置，不会修改网络。
 
 ## 登录后的 ROS 2 环境
@@ -656,7 +656,7 @@ python .\pc_client\safe_command.py --joints 90 90 90 90 90 90 --time-ms 200
 双击对应文件即可切换 `Realtek Gaming 2.5GbE Family Controller`：
 
 - `car-mode.cmd`：设置为 `192.168.2.10/24`，用于直连小车；不设置网关和 DNS。
-- `company-mode.cmd`：恢复 DHCP，自动获取公司内网 IP、网关和 DNS。
+- `dhcp-mode.cmd`：恢复 IPv4 和 DNS 自动获取，通过 DHCP 获取 IP、网关和 DNS；适用于提供 DHCP 的家庭、公司等有线网络。
 - `network-status.cmd`：只查看当前配置，不修改网络。
 
 切换时 Windows 会弹出管理员权限确认。脚本只修改指定的 Realtek 有线网卡，不修改 Wi-Fi 或其他网络接口。
@@ -665,7 +665,7 @@ python .\pc_client\safe_command.py --joints 90 90 90 90 90 90 --time-ms 200
 
 ```powershell
 .\switch-network.ps1 -Mode Car
-.\switch-network.ps1 -Mode Company
+.\switch-network.ps1 -Mode Dhcp
 .\switch-network.ps1 -Mode Status
 ```
 

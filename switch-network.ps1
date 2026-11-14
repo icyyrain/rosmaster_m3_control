@@ -1,13 +1,17 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Car', 'Company', 'Status')]
+    [ValidateSet('Car', 'Dhcp', 'Company', 'Status')]
     [string]$Mode,
 
     [switch]$Pause
 )
 
 $ErrorActionPreference = 'Stop'
+# Keep the old mode name working for existing command-line shortcuts.
+if ($Mode -eq 'Company') {
+    $Mode = 'Dhcp'
+}
 $adapterDescription = 'Realtek Gaming 2.5GbE Family Controller'
 $carPcAddress = '192.168.2.10'
 $carPrefixLength = 24
@@ -129,10 +133,10 @@ function Set-CarMode {
     }
 }
 
-function Set-CompanyMode {
+function Set-DhcpMode {
     param([Parameter(Mandatory)]$Adapter)
 
-    Write-Host 'Switching to company DHCP mode...' -ForegroundColor Yellow
+    Write-Host 'Switching to automatic IPv4 and DNS configuration (DHCP)...' -ForegroundColor Yellow
     Enable-TargetAdapter -Adapter $Adapter
     Remove-InterfaceIPv4Configuration -InterfaceIndex $Adapter.ifIndex
     Set-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -Dhcp Enabled
@@ -154,9 +158,9 @@ function Set-CompanyMode {
 
     Show-NetworkStatus -Adapter $Adapter
     if ($dhcpAddress) {
-        Write-Host "`nCompany network address acquired: $($dhcpAddress.IPAddress)" -ForegroundColor Green
+        Write-Host "`nDHCP network address acquired: $($dhcpAddress.IPAddress)" -ForegroundColor Green
     } else {
-        Write-Host "`nNo DHCP address acquired. Check the company cable, switch port, or network authentication." -ForegroundColor Yellow
+        Write-Host "`nNo DHCP address acquired. Check the cable, router or switch port, DHCP service, or network authentication." -ForegroundColor Yellow
     }
 }
 
@@ -168,7 +172,7 @@ try {
     $adapter = Get-TargetAdapter
     switch ($Mode) {
         'Car'     { Set-CarMode -Adapter $adapter }
-        'Company' { Set-CompanyMode -Adapter $adapter }
+        'Dhcp'    { Set-DhcpMode -Adapter $adapter }
         'Status'  { Show-NetworkStatus -Adapter $adapter }
     }
     $exitCode = 0
