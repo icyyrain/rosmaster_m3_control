@@ -297,12 +297,15 @@ def offset_pregrasp(session, state, base_mm, down_mm):
     return fresh
 
 
-def short_lift_and_release(session, grasp_pose, state, demo, auto=False, rng=None):
+def short_lift_and_release(session, grasp_pose, state, demo, auto=False, rng=None,
+                           relocate_hold=True):
     """Fixed post-policy routine; never part of the learned action target.
 
     Returns (human_success, auto_evidence, relocation). With `auto` there is
     no question: a confirmed hold is carried to a random reachable spot and
     `relocation` describes where; anything else is put down where it was.
+    `relocate_hold=False` puts a confirmed hold back where it was as well, so
+    repeated trials start from the same spot.
     """
     lift, actual_rise = pick.low_release_pose(grasp_pose, clearance_mm=35.0)
     if actual_rise < 20.0 or actual_rise > 50.0:
@@ -346,7 +349,7 @@ def short_lift_and_release(session, grasp_pose, state, demo, auto=False, rng=Non
         print('  comparison with your label: {}'.format(
             'agrees' if human_success == auto_evidence['success'] else 'DISAGREES'))
 
-    if auto and auto_evidence['success'] is True:
+    if auto and relocate_hold and auto_evidence['success'] is True:
         route = relocate.plan(grasp_pose, lift, rng)
         if route is not None:
             result = relocate.execute(

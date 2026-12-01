@@ -455,6 +455,22 @@ python .\pc_client\pick_and_place.py --execute --record .\recordings\sweet-trial
 `pc_client/table_plane.py` 提供下降阶段的安全信号：拟合桌面平面，算出夹爪高出桌面
 多少。它**不使用目标自身的测距**，因为那个估计偏高约 36mm。与 FK 交叉验证差 14.5mm。
 
+**最后接近有两种实现，各有入口。** 上面的 `pick_and_place.py` 用 `creep_adaptive`：
+关节 1、4 重对中，关节 2、3 每步 ±1° 逼近抓取高度。RL 实验里的逐步专家
+（`pc_client/red_rl/expert.py`）是另一种：每步夹爪平移最多 4 mm，四个关节一起解，
+夹爪倾角基本不变，对准到 25 px 内才闭爪；从随机偏开的起点上机 19/20。
+`expert_pick.py` 用它抓一次：对齐、下降和 RL 环境相同，但**不加随机偏移**，短抬升
+判定后把糖原地放回、回 HOME，`--count` 可从同一位置重复：
+
+```powershell
+python -m pc_client.red_rl.expert_pick --check                 # 只做相机预检，不动
+python -m pc_client.red_rl.expert_pick --execute
+python -m pc_client.red_rl.expert_pick --execute --count 10
+```
+
+它不写训练数据，每次抓取的照片和 `episode.json` 存在 `datasets/expert_pick/`；结束时
+打印闭爪时的高度误差和对准像素，便于和 `creep_adaptive` 比较。
+
 ### 12. 通用检测、起飞前检查、速度
 
 `pick_and_place.py` 的三个补充能力。

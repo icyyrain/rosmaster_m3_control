@@ -4,6 +4,9 @@ One episode, as in docs/BC_RL_PLAN.md:
 
   reset()  HOME -> preflight -> rule alignment -> rule descent to ~50 mm
            -> random end-effector offset. Returns the first observation.
+           Reset options: max_steps, auto_close, start_offset=False to begin
+           where the descent ended, relocate=False to put a held sweet back
+           where it was picked up instead of at a random spot.
   step(a)  a = (radial, lateral, up, close), each in [-1, 1].
            close > 0: fixed grip, short lift and camera verdict, reward 1 if
            the camera confirms the hold and 0 otherwise; then the sweet is put
@@ -254,6 +257,8 @@ class RedSweetApproachEnv(gym.Env):
         self.steps = 0
         self.max_steps = MAX_STEPS
         self.auto_close = False
+        self.start_offset = True
+        self.relocate = True
         self.lost = 0
         self.state = None
         self.observation = None
@@ -349,6 +354,8 @@ class RedSweetApproachEnv(gym.Env):
         self.steps = 0
         self.max_steps = episode_step_limit(options)
         self.auto_close = bool((options or {}).get('auto_close', False))
+        self.start_offset = bool((options or {}).get('start_offset', True))
+        self.relocate = bool((options or {}).get('relocate', True))
         self.lost = 0
         self._go_home()
         try:
@@ -378,7 +385,11 @@ class RedSweetApproachEnv(gym.Env):
                     'view.'.format(reach, *REACH_RADIUS_MM))
             self.bias_mm = state['height'] - kinematics.gripper_height_mm(session.pose)
             self.pitch_sum = sum(session.pose[1:4])
-            request, attempts = self._start_offset()
+            if self.start_offset:
+                request, attempts = self._start_offset()
+            else:
+                self.state = state
+                request, attempts = [0.0, 0.0, 0.0], 0
         except BaseException:
             self._go_home()
             raise
@@ -387,8 +398,10 @@ class RedSweetApproachEnv(gym.Env):
             'object_top_mm': session.object_top_mm,
             'stop_height_mm': session.stop_height_mm,
             'bias_mm': self.bias_mm,
+            'start_offset': self.start_offset,
             'start_offset_request_mm': [round(v, 2) for v in request],
             'start_offset_attempts': attempts,
+            'relocate': self.relocate,
             'start_pose': list(session.pose),
             'pose_is_commanded_not_measured': True,
         })
@@ -434,7 +447,8 @@ class RedSweetApproachEnv(gym.Env):
         grasp_pose = list(session.pose)
         grasp_info = self._info()
         _, evidence, relocation = collect.short_lift_and_release(
-            session, grasp_pose, state, self.audit, auto=True, rng=self.rng)
+            session, grasp_pose, state, self.audit, auto=True, rng=self.rng,
+            relocate_hold=self.relocate)
         reward = 1.0 if evidence['success'] is True else 0.0
         outcome = {True: 'held', False: 'not_held', None: 'inconclusive'}[
             evidence['success']]
@@ -516,8 +530,9 @@ class FakeRedSweetEnv(gym.Env):
             descent, [*self.rng.normal(0.0, 3.0, 2), 0.0])
         self.sweet = below + misalign - np.asarray(
             [0.0, 0.0, self.rng.uniform(25.0, 30.0)])
+        self.pose = list(descent)
         # Like the real reset: redraw a start that loses the sweet.
-        for _ in range(START_ATTEMPTS):
+        for _ in range(START_ATTEMPTS if (options or {}).get('start_offset', True) else 0):
             request = [self.rng.uniform(*START_OFFSET_MM[key])
                        for key in ('radial', 'lateral', 'up')]
             self.pose = cartesian.offset(descent, request, self.pitch_sum)

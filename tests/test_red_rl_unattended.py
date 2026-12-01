@@ -174,6 +174,32 @@ class UnattendedCollectorTests(unittest.TestCase):
         self.assertFalse(relocation['dropped'])
         self.assertGreaterEqual(relocation['moved_mm'], relocate.MIN_MOVE_MM)
 
+    def test_a_confirmed_hold_can_go_back_where_it_was(self):
+        grasp = GRASPS[0]
+        session = self.lift_session(grasp)
+        held = {'success': True, 'reason': 'target_stayed_near_gripper_pixel'}
+        with mock.patch.object(collect, 'assess_short_lift', return_value=dict(held)), \
+                mock.patch.object(collect, '_audit_image', return_value=None), \
+                mock.patch.object(collect.hold_check, 'turn_check', return_value=(
+                    dict(success=None, reason='no_red'), None, None)), \
+                mock.patch.object(collect, '_audit_frame', return_value=None), \
+                mock.patch.object(collect.relocate, 'plan') as plan, \
+                mock.patch.object(collect.relocate, 'execute') as execute, \
+                mock.patch('builtins.input', side_effect=AssertionError('asked')):
+            _, evidence, relocation = collect.short_lift_and_release(
+                session, grasp, {}, mock.Mock(), auto=True, rng=random.Random(2),
+                relocate_hold=False)
+        plan.assert_not_called()
+        execute.assert_not_called()
+        self.assertTrue(evidence['success'])
+        self.assertIsNone(relocation)
+        sent = [call.args[0] for call in session.send.call_args_list]
+        release, _ = pick.low_release_pose(
+            grasp, clearance_mm=relocate.RELEASE_CLEARANCE_MM)
+        self.assertIn(release, sent)                     # lowered at the grasp spot
+        self.assertEqual(sent[-2][5], collect.gripper_state.OPEN_CMD)
+        self.assertEqual(sent[-1], list(collect.arm_control.HOME_POSE))
+
     def test_a_drop_while_carrying_turns_the_label_into_a_failure(self):
         grasp = GRASPS[0]
         session = self.lift_session(grasp)

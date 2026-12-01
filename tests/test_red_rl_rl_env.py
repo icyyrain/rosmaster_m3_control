@@ -93,7 +93,7 @@ class EnvTests(unittest.TestCase):
                                                   seed=3)
         return environment, session
 
-    def reset(self, environment, session, height=50.0):
+    def reset(self, environment, session, height=50.0, options=None):
         descent_pose = [90, 18, 62, 24, 90, 90]
 
         def descend(sess, state):
@@ -104,7 +104,38 @@ class EnvTests(unittest.TestCase):
                 mock.patch.object(red_env.collect, 'align_teacher',
                                   return_value={'cx': 700, 'cy': 670}), \
                 mock.patch.object(red_env.pick, 'descend', side_effect=descend):
-            return environment.reset()
+            return environment.reset(options=options)
+
+    def test_reset_without_offset_starts_where_the_descent_ended(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            environment, session = self.make_env(folder)
+            observation, _ = self.reset(environment, session,
+                                        options={'start_offset': False})
+            self.assertEqual(session.pose, [90, 18, 62, 24, 90, 90])
+            # HOME, then the (mocked) rule phases; no offset move is sent
+            self.assertEqual(session.sent, [list(red_env.arm_control.HOME_POSE)])
+            self.assertEqual(observation[2], 1.0)
+            # the observation is the descent's own last look, not a new one
+            self.assertAlmostEqual(observation[0] * 640.0, 705.0 - 707.0, places=3)
+            meta = environment.audit.meta
+            self.assertFalse(meta['start_offset'])
+            self.assertEqual(meta['start_offset_attempts'], 0)
+            self.assertEqual(meta['start_offset_request_mm'], [0.0, 0.0, 0.0])
+
+    def test_close_passes_the_relocation_choice_on(self):
+        import tempfile
+        for options, expected in ((None, True), ({'relocate': False}, False)):
+            with tempfile.TemporaryDirectory() as folder:
+                environment, session = self.make_env(folder)
+                self.reset(environment, session, options=options)
+                evidence = {'success': True, 'reason': 'test'}
+                with mock.patch.object(red_env.pick, 'grip', return_value={}), \
+                        mock.patch.object(red_env.collect, 'short_lift_and_release',
+                                          return_value=(None, evidence, None)) as lift:
+                    environment.step([0, 0, 0, 1])
+                self.assertIs(lift.call_args.kwargs['relocate_hold'], expected)
+                self.assertIs(environment.audit.meta['relocate'], expected)
 
     def test_reset_calibrates_and_offsets(self):
         import tempfile
