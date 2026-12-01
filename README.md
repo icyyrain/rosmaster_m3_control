@@ -1,7 +1,9 @@
 # ROSMASTER M3 Pro 接入与控制工程
 
-> 红色糖果学习实验在独立分支 `codex/red-sweet-rl`，从已验证的抓取版本派生。
-> 数据采集、离线模仿学习及当前限制见 [docs/RED_SWEET_RL.md](docs/RED_SWEET_RL.md)。
+> 红色糖果学习实验（规则示教、逐步专家、行为克隆与在线 RL）于 2026-12-01 从
+> `codex/red-sweet-rl` 合入 main，代码在 `pc_client/red_rl/`。数据采集与运行见
+> [docs/RED_SWEET_RL.md](docs/RED_SWEET_RL.md)，BC + RL 方案与实测结果见
+> [docs/BC_RL_PLAN.md](docs/BC_RL_PLAN.md)。
 
 这份 README 同时作为新会话的交接说明。当前目标是让 Windows 电脑上的程序通过
 ROS 2/rosbridge 与 ROSMASTER M3 Pro 交互，最终用于“读取真实机械臂状态 → 强化

@@ -1,6 +1,7 @@
 # 红色糖果：视觉示教与学习实验（第一阶段）
 
-分支：`codex/red-sweet-rl`。独立工作树：`C:\Projects\rosmaster_m3_control_red_rl`。
+分支：`codex/red-sweet-rl`，2026-12-01 已合入 `main`。原先的独立工作树
+`C:\Projects\rosmaster_m3_control_red_rl` 不再需要，下面的命令都在主仓库目录运行。
 此分支从 `experiment/blue-biscuit-grasp` 的 `90c8934` 创建，2026-10-14 rebase 到
 `main`；没有改小车代码，本分支也没有改 `pc_client/pick_and_place.py` 的控制逻辑。
 
@@ -117,16 +118,16 @@ ping -S 192.168.2.10 192.168.2.4
 `192.168.2.10/24`。首次检查时 `.3` 和 `.4` 没有 ARP 应答；用户恢复小车链路后
 `.4` 已连通。若 SSH 可用而 9090 不通，按主 README 启动 rosbridge 和相机驱动。
 
-在独立工作树中运行（使用主工作树已有的 Windows venv）：
+在主仓库目录中运行（使用仓库里的 Windows `.venv`）：
 
 ### 自助连续采集（推荐）
 
 先在 `C:\Projects\rosmaster_m3_control` 运行 `car-mode.cmd`，确认小车开机、网线插好。
-然后双击 `C:\Projects\rosmaster_m3_control_red_rl\collect-red-sweet.cmd`；默认最多采 5 次，
+然后双击 `C:\Projects\rosmaster_m3_control\collect-red-sweet.cmd`；默认最多采 5 次，
 也可在 PowerShell 中指定次数：
 
 ```powershell
-cd C:\Projects\rosmaster_m3_control_red_rl
+cd C:\Projects\rosmaster_m3_control
 .\collect-red-sweet.cmd --count 5
 ```
 
@@ -156,7 +157,7 @@ HOME `[90, 120, 0, 0, 90, 90]`，然后才提示摆放糖果和进行第一次�
 每批结束运行 `validate_dataset`，先查看成功率与留出整条轨迹的误差，再决定是否续采。
 
 可选 `--shadow-model models/red_sweet_bc.npz` 让旧模型只读旁观；不传时仅采规则示教。
-如果只想试一条，用 `--count 1`。运行失败若提示缺 `paramiko`，在本工作树目录运行：
+如果只想试一条，用 `--count 1`。运行失败若提示缺 `paramiko`，在仓库目录运行：
 
 ```powershell
 & C:\Projects\rosmaster_m3_control\.venv\Scripts\python.exe -m pip install -r pc_client/requirements.txt
@@ -177,7 +178,7 @@ HOME `[90, 120, 0, 0, 90, 90]`，然后才提示摆放糖果和进行第一次�
 ### 无人值守连续采集（`--auto`，2026-10-14 起）
 
 ```powershell
-cd C:\Projects\rosmaster_m3_control_red_rl
+cd C:\Projects\rosmaster_m3_control
 .\collect-red-sweet.cmd --auto --count 10
 ```
 
@@ -219,7 +220,7 @@ cd C:\Projects\rosmaster_m3_control_red_rl
 ### 单次手动采集
 
 ```powershell
-cd C:\Projects\rosmaster_m3_control_red_rl
+cd C:\Projects\rosmaster_m3_control
 & C:\Projects\rosmaster_m3_control\.venv\Scripts\python.exe -m pc_client.red_rl.collect --fast
 ```
 

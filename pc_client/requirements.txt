@@ -6,3 +6,6 @@ numpy>=1.24,<3
 
 # The operator-guided red-sweet collector starts/stops ROS services over SSH.
 paramiko>=3,<6
+
+# The red-sweet RL environment, its server and the rule corrector are gym envs.
+gymnasium>=1.0,<2

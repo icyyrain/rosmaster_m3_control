@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run a learner script from this folder in the simulation project's WSL
 # environment (official HIL-SERL, JAX with the GPU). From Windows:
-#   wsl -d Ubuntu-22.04 -- bash -lc "cd /mnt/c/Projects/rosmaster_m3_control_red_rl && \
+#   wsl -d Ubuntu-22.04 -- bash -lc "cd /mnt/c/Projects/rosmaster_m3_control && \
 #       pc_client/red_rl/wsl/run_wsl.sh bc.py --demos datasets/red_sweet_rl_demos/m2_expert.npz"
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
