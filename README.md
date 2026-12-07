@@ -713,6 +713,7 @@ python .\pc_client\safe_command.py --joints 90 90 90 90 90 90 --time-ms 200
   - `handover/`：递糖演示（开发中）；`capture.py` 采集手和糖的素材，不动机械臂。
 - `docs/MEASUREMENTS.md`：相机与机械臂的实测数据、方法学陷阱和对强化学习的结论。
 - `docs/HANDOVER_DEMO.md`：递糖演示的约束、计划和素材采集方法。
+- `docs/REMOTE_SSH_SETUP.md`：让工作站用密钥 SSH 登录小车旁边的电脑；公钥在 `docs/ssh/`。
 - `docs/IMPLEMENTATION_PLAN.md`：架构、构建步骤和安全约束。
 - `firmware/m3pro_arm_feedback`：官方 STM32 示例的反馈补丁、校验值和实验 HEX。
 - `backups/2026-09-21-source-backup.md`：已拉回本机的 Jetson 源码备份清单。
