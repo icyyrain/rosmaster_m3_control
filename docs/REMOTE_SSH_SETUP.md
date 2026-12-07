@@ -1,17 +1,29 @@
-# 让工作站通过 SSH 操作小车旁边的电脑
+# 可选：让工作站远程登录小车电脑（一次性配置）
 
-目的：Claude 在工作站上通过 SSH 登录小车旁边的电脑（下称“小车电脑”），在那里运行脚本；
-小车电脑再通过网线连小车。链路是：
+> **在小车电脑上直接工作时不需要 SSH，也不需要读这份文档。** 所有脚本都在本机运行，
+> 通过网线直接连小车的 rosbridge（`ws://192.168.2.4:9090`），按 README 操作即可。
+>
+> 这份文档只用于一件事：让另一台电脑（工作站）能远程登录小车电脑。下面的命令要管理员
+> 权限，会安装并修改系统服务。在小车电脑上运行的 AI 助手不要主动执行，只有用户明确
+> 要求时才做。
+
+本文中的两台电脑：
+
+- **工作站**：发起连接的一方，私钥在它上面。
+- **小车电脑**：被登录的一方，就在小车旁边，用网线连着小车。下面所有命令都在这台
+  电脑上运行。
+
+链路是：
 
 ```text
 工作站 --SSH（Wi-Fi/局域网）--> 小车电脑 --网线 192.168.2.x--> 小车 Jetson
 ```
 
-用密钥登录，因为 Claude 不能替人输入密码。公钥就在本仓库的
+用密钥登录，因为工作站上的 AI 助手不能替人输入密码。公钥就在本仓库的
 [`docs/ssh/rosmaster_pc_ed25519.pub`](ssh/rosmaster_pc_ed25519.pub)，私钥只留在工作站上。
 
-> 机械臂要动的步骤，必须有人在小车旁边看着并确认之后才执行。远程只做不动机械臂的
-> 部分：采集、预检、跑测试、看日志。
+> 机械臂要动的步骤，必须有人在小车旁边看着并确认之后才执行。从工作站远程只做不动
+> 机械臂的部分：采集、预检、跑测试、看日志。
 
 ## 0. 准备
 
@@ -105,7 +117,7 @@ New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -Value 'C:\Wi
 Restart-Service sshd
 ```
 
-## 5. 告诉 Claude 这几项
+## 5. 把这几项发给工作站那边
 
 ```powershell
 whoami
@@ -118,8 +130,8 @@ Get-NetIPConfiguration | Select-Object InterfaceAlias, IPv4Address
 - Wi-Fi（或接工作站那条网）的 IPv4 地址，不是 192.168.2.10；
 - 账户是否管理员。
 
-Claude 会在工作站的 `~/.ssh/config` 里加一条 `rosmaster-pc`，然后只运行
-`hostname`、`ping 192.168.2.4` 这类无害命令来验证。
+工作站会在它自己的 `~/.ssh/config` 里加一条 `rosmaster-pc`，然后只运行
+`hostname`、`ping 192.168.2.4` 这类无害命令来验证。小车电脑这边不需要再做别的。
 
 ## 可选
 
@@ -127,7 +139,7 @@ Claude 会在工作站的 `~/.ssh/config` 里加一条 `rosmaster-pc`，然后�
   时的睡眠设为“从不”。
 - **关闭密码登录**：确认密钥登录可用后，在 `C:\ProgramData\ssh\sshd_config` 里设
   `PasswordAuthentication no`，再 `Restart-Service sshd`。只剩密钥能登录。
-- **第二跳到 Jetson**：要让 Claude 也能启动小车上的 rosbridge 和相机，可以把同一个
+- **第二跳到 Jetson**：要让工作站也能启动小车上的 rosbridge 和相机，可以把同一个
   公钥加到 Jetson 的 `jetson` 账户。这会改动小车上的账户配置（不是原厂代码），是否
   要做由你决定。在小车电脑上运行，按提示由你输入 Jetson 的密码：
 
