@@ -6,15 +6,17 @@ Uses MediaPipe's hand landmarker (Tasks API, `mediapipe` 1.3) on the colour
 frame: 21 keypoints per hand plus a left/right label. Two things are built on
 top of that:
 
-* **Palm up or down.** Walk wrist -> index knuckle -> little-finger knuckle in
-  the image. For a right hand that turns one way when the palm faces the
-  camera and the other way when the back does; a left hand is the mirror
-  image. The camera looks down, so "palm faces the camera" means palm up. The
-  turn is measured as a normalised cross product, so a hand seen edge-on gives
-  a value near zero and is reported as "unsure" rather than guessed. Checked
-  on 2026-12-08 with a right hand held palm up (winding about -0.63, 449
-  frames) and then palm down (+0.7): both called correctly, labels not
-  mirrored. A left hand has not been tried yet.
+* **Palm up or down.** Walk wrist -> index knuckle -> little-finger knuckle.
+  For a right hand that turns one way when the palm faces the camera and the
+  other way when the back does; a left hand is the mirror image. The camera
+  looks down, so "palm faces the camera" means palm up. How squarely the palm
+  faces the camera is the z share of the normal of those three points, using
+  MediaPipe's per-point relative depth as well as x and y ("facing", sign as
+  the image turn). Below MIN_FACING the hand is reported "unsure" rather than
+  guessed. The turn in the image alone ("winding") is kept for comparison but
+  not used: a hand held edge-on, little finger down, still turned -0.3 to
+  -0.6 in the image because both knuckle vectors shrink together, and was
+  called palm-up; its facing stayed at 0.25-0.49 (2026-12-08, palm_test2).
 
 * **Where the palm is.** The palm centre (mean of the wrist and the four
   knuckles) is looked up in the depth frame and turned into a point in the
@@ -62,13 +64,14 @@ BONES = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9),
          (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17),
          (17, 18), (18, 19), (19, 20))
 
-# |winding| below this means the palm is seen too edge-on to call.
-MIN_WINDING = 0.3
+# |facing| below this means the palm is seen too edge-on to call. Measured
+# 2026-12-08: flat palms 0.68-0.96, cupped 0.75-0.99, edge-on 0.10-0.49.
+MIN_FACING = 0.6
 # True would mean MediaPipe's left/right labels are swapped for this camera.
 # They are not: right hands came back as Right, palm up and palm down.
 MIRRORED = False
 
-Hand = namedtuple('Hand', 'points handedness handedness_score winding orientation palm')
+Hand = namedtuple('Hand', 'points z handedness handedness_score winding facing orientation palm')
 
 
 # ---- pure geometry ---------------------------------------------------------------
@@ -84,18 +87,32 @@ def palm_winding(points):
     return float((v1[0] * v2[1] - v1[1] * v2[0]) / norm)
 
 
-def palm_orientation(winding, handedness, mirrored=MIRRORED, min_winding=MIN_WINDING):
+def palm_facing(points, z):
+    """z share of the palm normal, signed like palm_winding; near 0 when edge-on.
+
+    `points` are image pixels, `z` MediaPipe's relative depth per point scaled
+    to the same pixels (landmark z times image width).
+    """
+    points = numpy.column_stack([numpy.asarray(points, float)[:, :2], numpy.asarray(z, float)])
+    normal = numpy.cross(points[INDEX_MCP] - points[WRIST], points[PINKY_MCP] - points[WRIST])
+    length = numpy.linalg.norm(normal)
+    if length < 1e-9:
+        return 0.0
+    return float(normal[2] / length)
+
+
+def palm_orientation(facing, handedness, mirrored=MIRRORED, min_facing=MIN_FACING):
     """'palm-up', 'palm-down' or 'unsure' for a camera looking down.
 
     With y pointing down the image, a right hand showing its palm turns
     negative (index knuckle on the viewer's right, little finger on the left);
     a left hand showing its palm turns positive.
     """
-    if abs(winding) < min_winding or handedness not in ('Left', 'Right'):
+    if abs(facing) < min_facing or handedness not in ('Left', 'Right'):
         return 'unsure'
     right = (handedness == 'Right') != bool(mirrored)
-    palm_facing = winding < 0 if right else winding > 0
-    return 'palm-up' if palm_facing else 'palm-down'
+    towards = facing < 0 if right else facing > 0
+    return 'palm-up' if towards else 'palm-down'
 
 
 def palm_centre(points):
@@ -165,11 +182,12 @@ class HandDetector(object):
         hands = []
         for index, landmarks in enumerate(result.hand_landmarks):
             points = numpy.array([[p.x * width, p.y * height] for p in landmarks])
+            z = numpy.array([p.z * width for p in landmarks])
             category = result.handedness[index][0]
-            winding = palm_winding(points)
-            hands.append(Hand(points=points, handedness=category.category_name,
-                              handedness_score=float(category.score), winding=winding,
-                              orientation=palm_orientation(winding, category.category_name),
+            facing = palm_facing(points, z)
+            hands.append(Hand(points=points, z=z, handedness=category.category_name,
+                              handedness_score=float(category.score), winding=palm_winding(points),
+                              facing=facing, orientation=palm_orientation(facing, category.category_name),
                               palm=palm_centre(points)))
         return hands
 
@@ -187,7 +205,8 @@ class HandDetector(object):
 
 def describe(hand, place=None):
     item = {'handedness': hand.handedness, 'handedness_score': round(hand.handedness_score, 2),
-            'winding': round(hand.winding, 2), 'orientation': hand.orientation,
+            'facing': round(hand.facing, 2), 'winding': round(hand.winding, 2),
+            'orientation': hand.orientation,
             'palm_px': [round(float(v)) for v in hand.palm],
             'width_px': round(float(numpy.ptp(hand.points[:, 0])))}
     if place is not None:
@@ -205,8 +224,8 @@ def annotate(bgr, hands, places=None):
         for point in points:
             cv2.circle(bgr, tuple(point), 4, (255, 255, 255), -1)
         cv2.circle(bgr, tuple(hand.palm.astype(int)), 9, colour, -1)
-        label = '{} {} {:.2f} w{:+.2f}'.format(hand.orientation, hand.handedness,
-                                              hand.handedness_score, hand.winding)
+        label = '{} {} {:.2f} f{:+.2f}'.format(hand.orientation, hand.handedness,
+                                              hand.handedness_score, hand.facing)
         place = (places or [None] * len(hands))[index]
         if place and place.get('height_mm') is not None:
             label += ' h{:.0f}mm'.format(place['height_mm'])
@@ -249,8 +268,10 @@ def run_live(seconds, out_dir, host, port, save_every_s=1.0, save_raw=False):
     depth_topic.subscribe(buffer.on_depth)
     rng = numpy.random.default_rng(0)
     plane, last_entry, last_saved = None, None, -1e9
-    counts = {'frames': 0, 'with_hand': 0, 'palm-up': 0, 'palm-down': 0, 'unsure': 0}
+    counts = {'frames': 0, 'with_hand': 0, 'two_hands': 0, 'palm-up': 0, 'palm-down': 0, 'unsure': 0}
     heights, timings = [], []
+    # Every processed frame, keypoints included, so rules can be re-scored later.
+    log = open(Path(out_dir) / 'frames.jsonl', 'w', encoding='utf-8') if out_dir is not None else None
     try:
         with HandDetector(video=True) as detector:
             end = time.monotonic() + seconds
@@ -274,23 +295,38 @@ def run_live(seconds, out_dir, host, port, save_every_s=1.0, save_raw=False):
                 counts['frames'] += 1
                 if hands:
                     counts['with_hand'] += 1
+                if len(hands) > 1:
+                    counts['two_hands'] += 1
                 for hand, place in zip(hands, places):
                     counts[hand.orientation] += 1
                     if place and place.get('height_mm') is not None:
                         heights.append(place['height_mm'])
                 now = time.monotonic()
+                elapsed = seconds - (end - now)
+                if log is not None:
+                    items = []
+                    for hand, place in zip(hands, places):
+                        item = describe(hand, place)
+                        item['points'] = [[round(float(x), 1), round(float(y), 1), round(float(z), 1)]
+                                          for (x, y), z in zip(hand.points, hand.z)]
+                        items.append(item)
+                    log.write(json.dumps({'t': round(elapsed, 3), 'stamp': round(entry[2], 6), 'hands': items}) + '\n')
                 if now - last_saved >= save_every_s:
                     last_saved = now
-                    print(json.dumps({'t': round(seconds - (end - now), 1),
-                                      'hands': [describe(h, p) for h, p in zip(hands, places)]}),
-                          flush=True)
+                    print('t={:5.1f} '.format(elapsed) + ('; '.join(
+                        '{} {} f{:+.2f} h{}'.format(h.handedness, h.orientation, h.facing,
+                                                    '-' if not p or p.get('height_mm') is None
+                                                    else '{:.0f}'.format(p['height_mm']))
+                        for h, p in zip(hands, places)) or 'no hand'), flush=True)
                     if out_dir is not None:
-                        name = 'live_{:05.1f}'.format(seconds - (end - now))
+                        name = 'live_{:05.1f}'.format(elapsed)
                         if save_raw:
                             # The camera's own JPEG, before any overlay, for colour work.
                             (Path(out_dir) / (name + '_raw.jpg')).write_bytes(capture.colour_bytes(entry[0]))
                         cv2.imwrite(str(Path(out_dir) / (name + '.jpg')), annotate(bgr, hands, places))
     finally:
+        if log is not None:
+            log.close()
         colour_topic.unsubscribe()
         depth_topic.unsubscribe()
         client.terminate()
@@ -315,6 +351,8 @@ def parse_args(argv=None):
     parser.add_argument('--out', help='Folder for annotated frames.')
     parser.add_argument('--raw', action='store_true',
                         help='Live: also keep the untouched camera frame next to each annotated one.')
+    parser.add_argument('--every', type=float, default=1.0, metavar='SECONDS',
+                        help='Live: print and save a frame this often (every frame is logged).')
     parser.add_argument('--host', default='192.168.2.4')
     parser.add_argument('--port', type=int, default=9090)
     return parser.parse_args(argv)
@@ -329,7 +367,8 @@ def main(argv=None):
     if args.images:
         run_images(args.images, out_dir)
         return 0
-    return run_live(args.live, out_dir, args.host, args.port, save_raw=args.raw)
+    return run_live(args.live, out_dir, args.host, args.port,
+                    save_every_s=max(0.1, args.every), save_raw=args.raw)
 
 
 if __name__ == '__main__':
