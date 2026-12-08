@@ -1,0 +1,434 @@
+import contextlib
+import io
+import math
+import unittest
+from types import SimpleNamespace
+
+import numpy
+
+from pc_client.handover import deliver as dl
+
+import arm_control
+import gripper_state
+import kinematics
+
+GRIP = 160
+HOME_HOLDING = list(arm_control.HOME_POSE[:5]) + [GRIP]
+
+
+def quietly(function, *args, **kwargs):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return function(*args, **kwargs)
+
+
+def palm_at(forward, left, up):
+    return dl.parse_target('{},{},{}'.format(forward, left, up))
+
+
+class StubSession(object):
+    """Records every command; the arm 'arrives' at once."""
+
+    def __init__(self, pose=HOME_HOLDING, frame=None):
+        self.pose = list(pose)
+        self.sent = []
+        self.args = SimpleNamespace(settle=0.6)
+        self.streams = SimpleNamespace(colour=lambda: frame, depth=lambda: None)
+
+    def send(self, pose, ms, settle):
+        self.pose = list(pose)
+        self.sent.append((list(pose), ms, settle * self.args.settle))
+
+
+class StubAudit(object):
+    def __init__(self):
+        self.plane = None
+        self.records, self.pictures, self.frames = [], [], []
+
+    def delivery(self, record):
+        self.records.append(record)
+
+    def picture(self, bgr, name):
+        self.pictures.append(name)
+        return name
+
+    def frame(self, *values):
+        self.frames.append(values)
+
+
+class SweetPointTests(unittest.TestCase):
+    def test_sweet_sits_grip_depth_beyond_the_gripper_origin(self):
+        for pose in ([90, 38, 69, 16, 90, GRIP], [90, 120, 0, 0, 90, GRIP], [100, 24, 75, 27, 90, GRIP]):
+            sweet, _ = dl.sweet_point(pose)
+            self.assertAlmostEqual(numpy.linalg.norm(sweet - kinematics.gripper_mm(pose)),
+                                   dl.SWEET_BELOW_ORIGIN_MM, places=6)
+
+    def test_pitch_matches_the_reach_check_poses(self):
+        # Model pitch of the jaws at the poses checked on the arm (docs: 63/60/54/45 deg).
+        for pose, pitch in (([90, 42, 66, 9, 90, 90], 63), ([90, 30, 72, 18, 90, 90], 60),
+                            ([90, 24, 75, 27, 90, 90], 54), ([90, 24, 63, 48, 90, 90], 45)):
+            self.assertAlmostEqual(dl.sweet_point(pose)[1], pitch, delta=2.0)
+
+
+class SolveReleaseTests(unittest.TestCase):
+    def check_plan(self, palm, plan, clearance=dl.RELEASE_CLEARANCE_MM):
+        self.assertIsNotNone(plan)
+        sweet, pitch = dl.sweet_point(plan['pose'])
+        self.assertLessEqual(math.hypot(sweet[0] - palm[0], sweet[1] - palm[1]), dl.POSITION_CHECK_MM)
+        expected = palm[2] + clearance + dl.COMMAND_MARGIN_MM
+        self.assertAlmostEqual(dl.sweet_height(plan['pose']), expected, delta=2.0)
+        self.assertGreaterEqual(pitch, dl.MIN_PITCH_DEG)
+        self.assertGreaterEqual(plan['path_lowest_mm'], expected - dl.PATH_DIP_MM)
+        self.assertEqual(plan['pose'][4], arm_control.HOME_POSE[4])
+        self.assertEqual(plan['pose'][5], GRIP)
+        self.assertLessEqual(plan['move_ms'], dl.MAX_MOVE_MS)
+
+    def test_measured_palm_positions_are_reachable(self):
+        for forward, left, up in ((200, 0, 70), (240, -30, 70), (270, 0, 41), (237, -32, 72)):
+            palm = palm_at(forward, left, up)
+            self.check_plan(palm, dl.solve_release(palm, GRIP, HOME_HOLDING))
+
+    def test_jaws_point_further_down_for_nearer_palms(self):
+        near = dl.solve_release(palm_at(200, 0, 70), GRIP, HOME_HOLDING)
+        far = dl.solve_release(palm_at(270, 0, 70), GRIP, HOME_HOLDING)
+        self.assertGreater(near['pitch_deg'], far['pitch_deg'])
+
+    def test_larger_clearance_holds_the_sweet_higher(self):
+        palm = palm_at(230, 0, 60)
+        plan = dl.solve_release(palm, GRIP, HOME_HOLDING, clearance_mm=80.0)
+        self.check_plan(palm, plan, clearance=80.0)
+
+    def test_left_turns_joint_1_up_in_the_model(self):
+        # Model sign only; the real arm's sign is checked by turning j1.
+        left = dl.solve_release(palm_at(240, 60, 70), GRIP, HOME_HOLDING)
+        right = dl.solve_release(palm_at(240, -60, 70), GRIP, HOME_HOLDING)
+        self.assertGreater(left['pose'][0], 90)
+        self.assertLess(right['pose'][0], 90)
+
+    def test_too_far_or_too_high_is_refused(self):
+        self.assertIsNone(dl.solve_release(palm_at(330, 0, 70), GRIP, HOME_HOLDING))
+        self.assertIsNone(dl.solve_release(palm_at(260, 0, 160), GRIP, HOME_HOLDING))
+
+    def test_refused_when_the_jaws_cannot_point_down_enough(self):
+        self.assertIsNone(dl.solve_release(palm_at(240, 0, 70), GRIP, HOME_HOLDING, min_pitch=85.0))
+
+
+class MoveTimeTests(unittest.TestCase):
+    def test_scaled_by_the_largest_joint_turn_and_clipped(self):
+        self.assertEqual(dl.move_ms(HOME_HOLDING, [90, 115, 0, 0, 90, GRIP]), dl.MIN_MOVE_MS)
+        self.assertEqual(dl.move_ms(HOME_HOLDING, [90, 38, 69, 16, 90, GRIP]), 82 * dl.MOVE_MS_PER_DEG)
+        self.assertEqual(dl.move_ms(HOME_HOLDING, [90, 0, 130, 0, 90, GRIP]), dl.MAX_MOVE_MS)
+
+
+def model_plane(pose, extra_down_deg=0.0):
+    """Table plane as a camera tilted `extra_down_deg` below the model would fit it."""
+    rotation, origin = dl.camera_pose(pose)
+    rotation = dl.tilt_down(rotation, extra_down_deg)
+    normal = rotation.T @ numpy.array([0.0, 0.0, 1.0])
+    return normal, float(origin[2] - kinematics.MODEL_MINUS_MEASURED_MM), 5000
+
+
+class CameraToBaseTests(unittest.TestCase):
+    # A palm about 23 cm out from the j1 axis and 7 cm up, seen from HOME (camera 25 cm away).
+    POINT = numpy.array([32.0, -23.0, 246.0])
+
+    def test_plane_that_matches_the_model_changes_nothing(self):
+        with_plane = dl.camera_to_base(self.POINT, HOME_HOLDING, model_plane(HOME_HOLDING))
+        model = dl.camera_to_base(self.POINT, HOME_HOLDING, None, extra_down_deg=0.0)
+        numpy.testing.assert_allclose(with_plane, model, atol=1e-6)
+
+    def test_plane_tilt_and_model_tilt_agree(self):
+        with_plane = dl.camera_to_base(self.POINT, HOME_HOLDING, model_plane(HOME_HOLDING, 5.0))
+        model = dl.camera_to_base(self.POINT, HOME_HOLDING, None, extra_down_deg=5.0)
+        # Not identical: the plane rotation turns about a horizontal axis, the model
+        # tilt about the camera's own, which the URDF rolls very slightly.
+        numpy.testing.assert_allclose(with_plane, model, atol=0.5)
+
+    def test_looking_further_down_brings_points_nearer_and_lower(self):
+        ahead = numpy.array([0.0, 0.0, 300.0])
+        level = dl.camera_to_base(ahead, HOME_HOLDING, None, extra_down_deg=0.0)
+        down = dl.camera_to_base(ahead, HOME_HOLDING, None, extra_down_deg=5.0)
+        self.assertLess(down[0], level[0] - 10.0)
+        self.assertLess(down[2], level[2])
+
+    def test_home_palm_lands_in_the_delivery_zone(self):
+        palm = dl.camera_to_base(self.POINT, HOME_HOLDING, None)
+        forward, left, up = dl.from_j1(palm)
+        self.assertAlmostEqual(forward, 230.0, delta=5.0)
+        self.assertAlmostEqual(left, -30.0, delta=5.0)
+        self.assertAlmostEqual(up, 70.0, delta=5.0)
+
+    def test_pixel_round_trip(self):
+        plane = model_plane(HOME_HOLDING, 4.0)
+        palm = dl.camera_to_base(self.POINT, HOME_HOLDING, plane)
+        pixel = dl.base_to_pixel(palm, HOME_HOLDING, plane)
+        import table_plane
+        expected = (table_plane.FX_COLOUR * self.POINT[0] / self.POINT[2] + table_plane.CX_COLOUR,
+                    table_plane.FY_COLOUR * self.POINT[1] / self.POINT[2] + table_plane.CY_COLOUR)
+        self.assertAlmostEqual(pixel[0], expected[0], delta=1.0)
+        self.assertAlmostEqual(pixel[1], expected[1], delta=1.0)
+
+
+class ZoneTests(unittest.TestCase):
+    def test_reasons(self):
+        self.assertIsNone(dl.zone_problem(palm_at(230, -30, 70)))
+        self.assertEqual(dl.zone_problem(palm_at(150, 0, 70)), 'too_close')
+        self.assertEqual(dl.zone_problem(palm_at(300, 0, 70)), 'too_far')
+        self.assertEqual(dl.zone_problem(palm_at(230, 130, 70)), 'off_to_side')
+        self.assertEqual(dl.zone_problem(palm_at(230, 0, 10)), 'too_low')
+        self.assertEqual(dl.zone_problem(palm_at(230, 0, 200)), 'too_high')
+
+
+class ChooseTests(unittest.TestCase):
+    def test_follows_the_previous_palm_else_the_zone_centre(self):
+        a, b = ('a', palm_at(200, 60, 70)), ('b', palm_at(240, -30, 70))
+        self.assertEqual(dl.choose([a, b])[0], 'b')
+        self.assertEqual(dl.choose([a, b], previous=palm_at(205, 55, 70))[0], 'a')
+        self.assertIsNone(dl.choose([]))
+
+
+class SettleGateTests(unittest.TestCase):
+    def feed(self, gate, start, seconds, position, jitter=2.0, step=0.1):
+        rng = numpy.random.default_rng(1)
+        t = start
+        while t <= start + seconds + 1e-9:
+            gate.add(t, numpy.asarray(position, float) + rng.uniform(-jitter, jitter, 3))
+            t += step
+        return t - step
+
+    def test_still_palm_settles_after_the_window(self):
+        gate = dl.SettleGate()
+        t = self.feed(gate, 0.0, 1.0, [300, 0, 70])
+        self.assertFalse(gate.check(t)[0])
+        t = self.feed(gate, t + 0.1, 0.6, [300, 0, 70])
+        settled, aim, moved, _ = gate.check(t)
+        self.assertTrue(settled)
+        self.assertLess(numpy.linalg.norm(aim - [300, 0, 70]), 3.0)
+        self.assertLess(moved, dl.SETTLE_SPREAD_MM)
+
+    def test_a_shift_restarts_the_wait(self):
+        gate = dl.SettleGate()
+        t = self.feed(gate, 0.0, 2.0, [300, 0, 70], jitter=1.0)
+        self.assertTrue(gate.check(t)[0])
+        t = self.feed(gate, t + 0.1, 0.5, [315, 0, 70], jitter=1.0)
+        self.assertFalse(gate.check(t)[0])
+        t = self.feed(gate, t + 0.1, 1.3, [315, 0, 70], jitter=1.0)
+        self.assertTrue(gate.check(t)[0])
+
+    def test_a_gap_starts_again(self):
+        gate = dl.SettleGate()
+        t = self.feed(gate, 0.0, 2.0, [300, 0, 70])
+        gate.add(t + 0.2, None)
+        self.assertTrue(gate.check(t + 0.2)[0])
+        gate.add(t + 0.6, None)                      # lost for 0.6 s
+        self.assertFalse(gate.check(t + 0.6)[0])
+        t = self.feed(gate, t + 0.7, 0.5, [300, 0, 70])
+        self.assertFalse(gate.check(t)[0])
+
+
+class FakeClock(object):
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeStreams(object):
+    """A frame every 0.1 s of fake time."""
+
+    def __init__(self, clock):
+        self.clock = clock
+
+    def colour(self):
+        self.clock.now += 0.1
+        return numpy.zeros((720, 1280, 3), numpy.uint8)
+
+    def depth(self):
+        return None
+
+
+class FakeDetector(object):
+    def detect(self, bgr, timestamp_ms=None):
+        return ['hand']
+
+
+def scripted(palms):
+    """locate() that returns palms[i] (or nothing) on the i-th frame."""
+    frames = iter(palms)
+
+    def locate(hands, depth, shape, pose, plane):
+        palm = next(frames, None)
+        return [] if palm is None else [('hand', numpy.asarray(palm, float))]
+    return locate
+
+
+class WatchTests(unittest.TestCase):
+    def run_watch(self, palms, solve=None, timeout_s=5.0):
+        clock = FakeClock()
+        reports = []
+        solve = solve or (lambda palm: dl.solve_release(palm, GRIP, HOME_HOLDING))
+        result = dl.watch(FakeStreams(clock), FakeDetector(), HOME_HOLDING, None, solve,
+                          clock=clock, timeout_s=timeout_s, locate=scripted(palms),
+                          report=lambda *values: reports.append(values))
+        return result, clock.now - 100.0, reports
+
+    def test_goes_once_a_reachable_palm_has_been_still(self):
+        palm = palm_at(230, -20, 70)
+        (plan, aim, status), elapsed, reports = self.run_watch([palm] * 40)
+        self.assertEqual(status, 'go')
+        self.assertIsNotNone(plan)
+        self.assertGreaterEqual(elapsed, dl.SETTLE_WINDOW_S * 0.8)
+        self.assertLess(elapsed, dl.SETTLE_WINDOW_S + 0.5)
+        self.assertEqual(reports[-1][3], 'go')
+        numpy.testing.assert_allclose(aim, palm, atol=1e-6)
+
+    def test_waits_out_a_moving_palm(self):
+        palms = [palm_at(230, 0, 70)] * 10 + [palm_at(260, 0, 70)] * 40
+        (plan, aim, status), elapsed, _ = self.run_watch(palms)
+        self.assertEqual(status, 'go')
+        self.assertGreaterEqual(elapsed, 1.0 + dl.SETTLE_WINDOW_S * 0.8)
+        self.assertAlmostEqual(dl.from_j1(aim)[0], 260.0, delta=0.5)
+
+    def test_never_goes_for_a_palm_outside_the_zone(self):
+        (plan, _, status), _, _ = self.run_watch([palm_at(320, 0, 70)] * 60)
+        self.assertIsNone(plan)
+        self.assertIn('too_far', status)
+
+    def test_never_goes_without_a_palm(self):
+        (plan, _, status), _, _ = self.run_watch([None] * 60)
+        self.assertIsNone(plan)
+        self.assertIn('palm_down_or_unsure', status)
+
+    def test_keeps_waiting_when_the_palm_is_out_of_reach(self):
+        (plan, _, status), _, _ = self.run_watch([palm_at(230, 0, 70)] * 60, solve=lambda palm: None)
+        self.assertIsNone(plan)
+        self.assertIn('out_of_reach', status)
+
+
+class HandOverTests(unittest.TestCase):
+    PLAN = dict(pose=[90, 38, 69, 16, 90, GRIP], move_ms=2460)
+
+    def test_move_open_home_each_waited_out(self):
+        session = StubSession()
+        times = quietly(dl.hand_over, session, self.PLAN)
+        poses = [sent[0] for sent in session.sent]
+        self.assertEqual(poses[0], self.PLAN['pose'])
+        self.assertEqual(poses[1], [90, 38, 69, 16, 90, gripper_state.OPEN_CMD])
+        self.assertEqual(poses[2], list(arm_control.HOME_POSE))
+        for pose, ms, waited in session.sent:
+            self.assertGreaterEqual(waited, ms / 1000.0)
+        self.assertGreaterEqual(session.sent[1][2], dl.OPEN_MS / 1000.0 + dl.DROP_WAIT_S - 1e-9)
+        self.assertIsNone(times['hands_at_release'])
+
+    def test_records_the_hands_seen_on_arrival(self):
+        class Detector(object):
+            def detect(self, bgr, timestamp_ms=None):
+                return []
+        session = StubSession(frame=numpy.zeros((720, 1280, 3), numpy.uint8))
+        audit = StubAudit()
+        times = quietly(dl.hand_over, session, self.PLAN, Detector(), audit, 'release_1.jpg')
+        self.assertEqual(times['hands_at_release'], [])
+        self.assertEqual(audit.pictures, ['release_1.jpg'])
+
+
+class LoadTests(unittest.TestCase):
+    def test_opens_waits_then_closes_without_going_half_open(self):
+        session = StubSession(pose=list(arm_control.HOME_POSE))
+        slept = []
+        dl.load_sweet(session, 162, 8.0, sleep=slept.append, say=lambda text: None)
+        self.assertEqual([s[0][5] for s in session.sent], [gripper_state.OPEN_CMD, 162])
+        self.assertEqual([s[0][:5] for s in session.sent], [arm_control.HOME_POSE[:5]] * 2)
+        self.assertEqual(slept, [8.0])
+
+
+class ArgsTests(unittest.TestCase):
+    def parse(self, *argv):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return dl.parse_args(list(argv))
+
+    def test_dry_run_is_the_default(self):
+        args = self.parse()
+        self.assertFalse(args.execute)
+
+    def test_execute_needs_a_sweet_source_and_sources_need_execute(self):
+        with self.assertRaises(SystemExit):
+            self.parse('--execute')
+        with self.assertRaises(SystemExit):
+            self.parse('--load')
+        with self.assertRaises(SystemExit):
+            self.parse('--pick')
+        self.assertTrue(self.parse('--execute', '--load').load)
+
+    def test_clearance_floor(self):
+        with self.assertRaises(SystemExit):
+            self.parse('--clearance', '20')
+
+    def test_target_is_measured_from_the_j1_axis(self):
+        args = self.parse('--target', '240,-20,40')
+        numpy.testing.assert_allclose(dl.from_j1(args.target), (240, -20, 40), atol=1e-9)
+        with self.assertRaises(SystemExit):
+            self.parse('--target', '240,0')
+
+
+class DeliverTests(unittest.TestCase):
+    def args(self, **extra):
+        values = dict(count=1, target=palm_at(240, 0, 40), clearance=dl.RELEASE_CLEARANCE_MM,
+                      timeout=5.0, grip=GRIP)
+        values.update(extra)
+        return SimpleNamespace(**values)
+
+    def test_target_delivery_moves_opens_and_marks_the_sweet_delivered(self):
+        session, audit, released = StubSession(), StubAudit(), []
+        records = quietly(dl.deliver, self.args(), session, None, audit, lambda number: True,
+                          lambda: released.append(True))
+        self.assertEqual(records[0]['outcome'], 'released')
+        self.assertEqual(len(session.sent), 3)
+        self.assertEqual(released, [True])
+        self.assertEqual(audit.records, records)
+
+    def test_unreachable_target_sends_nothing(self):
+        session, audit, released = StubSession(), StubAudit(), []
+        records = quietly(dl.deliver, self.args(target=palm_at(340, 0, 40)), session, None, audit,
+                          lambda number: True, lambda: released.append(True))
+        self.assertEqual(records[0]['outcome'], 'not_delivered')
+        self.assertEqual(session.sent, [])
+        self.assertEqual(released, [])
+
+    def test_stops_when_no_sweet_was_picked(self):
+        session, audit = StubSession(), StubAudit()
+        records = quietly(dl.deliver, self.args(count=3), session, None, audit, lambda number: False)
+        self.assertEqual([r['outcome'] for r in records], ['no_sweet'])
+        self.assertEqual(session.sent, [])
+
+    def test_palm_delivery_fits_the_table_at_home_then_goes(self):
+        class Quiet(object):
+            def detect(self, bgr, timestamp_ms=None):
+                return []
+        clock, audit, fitted = FakeClock(), StubAudit(), []
+        session = StubSession()
+        session.streams = FakeStreams(clock)
+        plane = model_plane(HOME_HOLDING, 4.5)
+
+        def fit(streams, rng):
+            fitted.append(list(session.pose))
+            return plane
+        palm = dl.camera_to_base(CameraToBaseTests.POINT, HOME_HOLDING, plane)
+        records = quietly(dl.deliver, self.args(target=None), session, Quiet(), audit,
+                          lambda number: True, clock=clock, fit=fit,
+                          locate=scripted([palm] * 40))
+        self.assertEqual(fitted, [HOME_HOLDING])
+        self.assertIs(audit.plane, plane)
+        self.assertEqual(records[0]['outcome'], 'released')
+        self.assertEqual(records[0]['times']['hands_at_release'], [])
+        self.assertEqual(session.sent[0][0], records[0]['plan']['pose'])
+        numpy.testing.assert_allclose(records[0]['palm_j1'], dl.from_j1(palm), atol=0.1)
+
+    def test_dry_run_target_sends_nothing(self):
+        session, audit = StubSession(), StubAudit()
+        records = quietly(dl.dry_run, self.args(), session, None, audit)
+        self.assertEqual(records[0]['outcome'], 'dry_run')
+        self.assertEqual(session.sent, [])
+
+
+if __name__ == '__main__':
+    unittest.main()
