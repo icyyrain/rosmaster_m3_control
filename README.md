@@ -710,7 +710,8 @@ python .\pc_client\safe_command.py --joints 90 90 90 90 90 90 --time-ms 200
   - `gripper_state.py`：夹爪开口标定与夹持力度设定。
   - `table_plane.py`：拟合桌面平面，测夹爪离桌面的高度。
   - `pick_and_place.py`：完整抓取流程，默认 dry-run。
-  - `handover/`：递糖演示（开发中）；`capture.py` 采集手和糖的素材，不动机械臂。
+  - `handover/`：递糖演示（开发中）；`capture.py` 采集手和糖的素材，不动机械臂；
+    `analyse_capture.py` 从素材算颜色裕度和悬空手的漂移，不连小车。
 - `docs/MEASUREMENTS.md`：相机与机械臂的实测数据、方法学陷阱和对强化学习的结论。
 - `docs/HANDOVER_DEMO.md`：递糖演示的约束、计划和素材采集方法。
 - `docs/REMOTE_SSH_SETUP.md`：可选的一次性配置，让另一台工作站用密钥 SSH 登录小车旁边的电脑；
