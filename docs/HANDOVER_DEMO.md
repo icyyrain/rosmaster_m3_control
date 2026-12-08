@@ -220,6 +220,26 @@ python -m pc_client.handover.capture --headless --clip 10 --scene hover-drift --
 - **还没测的**：机械臂真的朝手伸过来时，观众会不会缩手或迎上去；多几个人。这要到
   第 2 周先用假手、再用真手测。
 
+## 抓起后夹着糖回 HOME（2026-12-08）
+
+原来的流程（`collect.short_lift_and_release`）在抬起约 35 mm、用相机确认夹住后，会把
+糖放回原处、张爪、空手回 HOME。递糖要的是夹着糖回 HOME，在那里等观众的手，所以加了
+`carry_home` 模式：
+
+- `expert_pick --execute --carry-home`：确认夹住后，夹着糖慢速回 HOME（约 5 秒），
+  到 HOME 再比一次爪子附近的红色，确认糖还在。现在还没有递送，就停 `--hold-s` 秒后
+  把糖放回原处、张爪、回 HOME，`--count` 照常能连跑。
+- **不能直接下发 HOME_POSE**：它的夹爪值是 90，介于张开 30 和夹紧之间（这颗糖夹紧时
+  是 163），会把糖松掉。回 HOME 时前五个关节用 HOME 的，夹爪保持夹紧时的值。
+- 回 HOME 的路径按正运动学检查过：最低点就是抬起后的起点（离抓取高度 31–35 mm），
+  路上不会往下掉。路径不够高就不搬，照旧放回原处。
+- 搬运途中掉了：在 HOME 张爪（下面没东西），记为 dropped。没有画面可判断时按“还夹着”
+  处理，免得把夹着的糖从 HOME 的高度扔下去。
+- 环境层面：`reset(options={'carry_home': True})` 之后，夹住的回合结束时
+  `info['holding']` 为真；`put_down()` 或下一次 `reset()` 会先把糖放回原处。
+- **真机一次**（2026-12-08，officepc `datasets/expert_pick_carry/`）：抓住，抬起和转
+  底座两次检查都判夹住（重合度 0.978），到 HOME 仍然夹着，停 3 秒后放回原处。
+
 ## 分析脚本：`pc_client/handover/analyse_capture.py`
 
 不连小车，只读采集文件夹：

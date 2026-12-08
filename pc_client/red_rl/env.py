@@ -6,7 +6,8 @@ One episode, as in docs/BC_RL_PLAN.md:
            -> random end-effector offset. Returns the first observation.
            Reset options: max_steps, auto_close, start_offset=False to begin
            where the descent ended, relocate=False to put a held sweet back
-           where it was picked up instead of at a random spot.
+           where it was picked up instead of at a random spot, carry_home=True
+           to keep a held sweet in the jaws at HOME (for the hand-over).
   step(a)  a = (radial, lateral, up, close), each in [-1, 1].
            close > 0: fixed grip, short lift and camera verdict, reward 1 if
            the camera confirms the hold and 0 otherwise; then the sweet is put
@@ -18,7 +19,9 @@ Safety follows HIL-SERL: a move that would leave the box (too low, or too far
 from the episode's start) is clipped rather than punished. Losing the target
 for LOST_LIMIT looks in a row, or MAX_STEPS without closing, ends the episode
 with reward 0. Every ending leaves the arm HOME with the jaws open, so the
-learner may stop between any two episodes.
+learner may stop between any two episodes; the one exception is carry_home,
+where a held sweet stays in the jaws at HOME (info['holding']) until
+put_down() or the next reset puts it back where it was picked up.
 
 The observation is a flat float32 vector (OBSERVATION_NAMES); the learner wraps
 it as {"state": ...} like the simulation project. Joint values are the last
@@ -259,6 +262,8 @@ class RedSweetApproachEnv(gym.Env):
         self.auto_close = False
         self.start_offset = True
         self.relocate = True
+        self.carry_home = False
+        self.holding = None
         self.lost = 0
         self.state = None
         self.observation = None
@@ -322,8 +327,23 @@ class RedSweetApproachEnv(gym.Env):
         return self.observation
 
     def _go_home(self):
-        self.session.send(list(arm_control.HOME_POSE), arm_control.HOMING_TIME_MS,
+        # With a sweet in the jaws HOME_POSE's half-open gripper would drop it.
+        pose = (collect.holding_home_pose(self.session.pose[5]) if self.holding
+                else list(arm_control.HOME_POSE))
+        self.session.send(pose, arm_control.HOMING_TIME_MS,
                           arm_control.HOMING_TIME_MS / 1000.0 + 1.0)
+
+    def put_down(self):
+        """Put a sweet held at HOME (carry_home) back where it was picked up.
+
+        Returns True if there was one to put down.
+        """
+        if self.holding is None:
+            return False
+        collect.put_down_held(self.session, self.holding['lift_pose'],
+                              self.holding['grasp_pose'])
+        self.holding = None
+        return True
 
     def _retreat(self):
         """Jaws are open: rise along the known lift path, then HOME."""
@@ -356,7 +376,9 @@ class RedSweetApproachEnv(gym.Env):
         self.auto_close = bool((options or {}).get('auto_close', False))
         self.start_offset = bool((options or {}).get('start_offset', True))
         self.relocate = bool((options or {}).get('relocate', True))
+        self.carry_home = bool((options or {}).get('carry_home', False))
         self.lost = 0
+        self.put_down()
         self._go_home()
         try:
             for attempt in range(1, PREFLIGHT_ATTEMPTS + 1):
@@ -448,21 +470,30 @@ class RedSweetApproachEnv(gym.Env):
         grasp_info = self._info()
         _, evidence, relocation = collect.short_lift_and_release(
             session, grasp_pose, state, self.audit, auto=True, rng=self.rng,
-            relocate_hold=self.relocate)
+            relocate_hold=self.relocate, carry_home=self.carry_home)
         reward = 1.0 if evidence['success'] is True else 0.0
         outcome = {True: 'held', False: 'not_held', None: 'inconclusive'}[
             evidence['success']]
         if evidence['reason'] == 'dropped_while_carrying':
             outcome = 'dropped'
+        carried = relocation is not None and relocation.get('carried_home', False)
+        if carried and relocation['held']:
+            self.holding = dict(lift_pose=relocation['lift_pose'],
+                                grasp_pose=relocation['grasp_pose'])
         info = dict(grasp_info, outcome=outcome, reason=evidence['reason'],
-                    relocated=relocation is not None and not relocation.get('dropped'))
+                    relocated=(relocation is not None and not carried
+                               and not relocation.get('dropped')),
+                    holding=self.holding is not None)
         self.audit.step(dict(action=action.tolist(), **info))
         self.audit.finish(outcome=outcome, reward=reward, auto_evidence=evidence,
                           relocation=relocation)
         return self.observation, reward, True, False, info
 
     def close(self):
-        self.session.close()
+        try:
+            self.put_down()
+        finally:
+            self.session.close()
 
 
 class FakeRedSweetEnv(gym.Env):
@@ -492,7 +523,13 @@ class FakeRedSweetEnv(gym.Env):
         self.steps = 0
         self.max_steps = MAX_STEPS
         self.auto_close = False
+        self.carry_home = False
+        self.holding = False
         self.lost = 0
+
+    def put_down(self):
+        held, self.holding = self.holding, False
+        return held
 
     def _relative(self):
         """(radial, lateral, height above grasp) of the gripper over the sweet."""
@@ -521,6 +558,8 @@ class FakeRedSweetEnv(gym.Env):
         self.steps = 0
         self.max_steps = episode_step_limit(options)
         self.auto_close = bool((options or {}).get('auto_close', False))
+        self.carry_home = bool((options or {}).get('carry_home', False))
+        self.put_down()
         self.lost = 0
         descent = [int(self.rng.integers(80, 101)), 18, 62,
                    int(self.rng.integers(18, 31)), 90, 90]
@@ -544,8 +583,10 @@ class FakeRedSweetEnv(gym.Env):
     def _grasp(self, observation):
         radial, lateral, height = self._relative()
         held = math.hypot(radial, lateral) <= 4.0 and abs(height) <= 3.0
+        self.holding = held and self.carry_home
         return (observation, float(held), True, False,
-                {'fake': True, 'outcome': 'held' if held else 'not_held'})
+                {'fake': True, 'outcome': 'held' if held else 'not_held',
+                 'holding': self.holding})
 
     def _in_frame(self):
         radial, lateral, _ = self._relative()

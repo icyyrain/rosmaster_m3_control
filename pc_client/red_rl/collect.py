@@ -297,15 +297,106 @@ def offset_pregrasp(session, state, base_mm, down_mm):
     return fresh
 
 
+def full_wait(session, duration_ms, margin_s=0.5):
+    """Settle argument that waits out a whole move, whatever --settle scales by.
+
+    Session.send sleeps settle * args.settle, and --fast makes that 0.6, so the
+    usual `duration + 0.8` falls short on long moves: a 5.2 s carry was judged
+    after 3.6 s, with the arm still on its way.
+    """
+    scale = getattr(getattr(session, 'args', None), 'settle', 1.0) or 1.0
+    return (duration_ms / 1000.0 + margin_s) / scale
+
+
+def holding_home_pose(gripper_cmd):
+    """HOME for joints 1-5 with the jaws left at `gripper_cmd`.
+
+    HOME_POSE's own gripper value (90) lies between open (30) and closed
+    (120): sending it while a sweet is held would loosen the jaws and drop it.
+    """
+    return list(arm_control.HOME_POSE[:5]) + [int(gripper_cmd)]
+
+
+def carry_to_home(session, lift_pose, grasp_pose, held_frame, demo):
+    """Take a confirmed hold from the short lift to HOME, jaws still closed.
+
+    HOME is where the hand-over waits: its camera view covers the whole area
+    where a palm is offered. The move is checked on the forward kinematics so
+    the sweet never travels lower than the short lift, and runs at the
+    relocation speed so it is not flung. At HOME the red near the jaws is
+    compared with the photograph at the lift (a held sweet is rigid with the
+    camera). Lost on the way, the jaws open at HOME, where nothing is under
+    them. Without a frame to judge by it is taken as still held: opening on a
+    wrong "dropped" would let a held sweet fall from HOME.
+
+    Returns None when the path is refused (nothing moved), else
+    (still_held, carry_check).
+    """
+    target = holding_home_pose(session.pose[5])
+    clearance = relocate.path_clearance(lift_pose, target,
+                                        kinematics.gripper_height_mm(grasp_pose))
+    if clearance < relocate.MIN_TRAVEL_CLEARANCE_MM:
+        print('  the path to HOME passes {:.1f} mm above the grasp height; '
+              'not carrying'.format(clearance))
+        return None
+    print('=== carry to HOME ===')
+    duration = relocate.move_ms(session.pose, target)
+    session.send(target, duration, full_wait(session, duration))
+    frame = session.streams.colour()
+    if frame is None or held_frame is None:
+        check = dict(reason='no_frame_to_judge_by')
+        still_held = True
+    else:
+        still_held, check = hold_check.judge_carry(held_frame, frame)
+        check['image'] = _audit_frame(demo, frame, 'home-held.jpg')
+    print('  at HOME: {} ({})'.format('still held' if still_held else 'NOT held',
+                                      check['reason']))
+    if not still_held:
+        opened = list(session.pose)
+        opened[5] = gripper_state.OPEN_CMD
+        session.send(opened, 1200, 2.0)
+        session.send(list(arm_control.HOME_POSE), arm_control.HOMING_TIME_MS,
+                     arm_control.HOMING_TIME_MS / 1000.0 + 1.0)
+    return still_held, check
+
+
+def low_release(session, grasp_pose):
+    """Lower to just above the grasp height, open, and go HOME."""
+    print('=== fixed low release ===')
+    release, clearance = pick.low_release_pose(
+        grasp_pose, clearance_mm=relocate.RELEASE_CLEARANCE_MM)
+    print('  lower to {:.1f} mm above grasp height'.format(clearance))
+    session.send(release, 1100, 1.8)
+    opened = list(session.pose)
+    opened[5] = gripper_state.OPEN_CMD
+    session.send(opened, 1200, 2.5)
+    session.send(list(arm_control.HOME_POSE), arm_control.HOMING_TIME_MS,
+                 arm_control.HOMING_TIME_MS / 1000.0 + 1.0)
+
+
+def put_down_held(session, lift_pose, grasp_pose):
+    """From HOME with a sweet in the jaws: back over where it was picked up,
+    lower, let go and go HOME. The reverse of carry_to_home's checked path."""
+    print('=== put the held sweet back ===')
+    target = list(lift_pose)
+    target[5] = session.pose[5]
+    duration = relocate.move_ms(session.pose, target)
+    session.send(target, duration, full_wait(session, duration))
+    low_release(session, grasp_pose)
+
+
 def short_lift_and_release(session, grasp_pose, state, demo, auto=False, rng=None,
-                           relocate_hold=True):
+                           relocate_hold=True, carry_home=False):
     """Fixed post-policy routine; never part of the learned action target.
 
     Returns (human_success, auto_evidence, relocation). With `auto` there is
     no question: a confirmed hold is carried to a random reachable spot and
     `relocation` describes where; anything else is put down where it was.
     `relocate_hold=False` puts a confirmed hold back where it was as well, so
-    repeated trials start from the same spot.
+    repeated trials start from the same spot. `carry_home=True` takes a
+    confirmed hold to HOME instead and leaves it in the jaws there, for the
+    hand-over; `relocation` is then dict(carried_home=True, held=..., ...)
+    with the lift and grasp poses put_down_held needs.
     """
     lift, actual_rise = pick.low_release_pose(grasp_pose, clearance_mm=35.0)
     if actual_rise < 20.0 or actual_rise > 50.0:
@@ -349,6 +440,19 @@ def short_lift_and_release(session, grasp_pose, state, demo, auto=False, rng=Non
         print('  comparison with your label: {}'.format(
             'agrees' if human_success == auto_evidence['success'] else 'DISAGREES'))
 
+    if carry_home and auto_evidence['success'] is True:
+        carried = carry_to_home(session, lift, grasp_pose, lift_frame, demo)
+        if carried is not None:
+            still_held, carry_check = carried
+            if not still_held:
+                auto_evidence['lift_success'] = auto_evidence['success']
+                auto_evidence['success'] = False
+                auto_evidence['reason'] = 'dropped_while_carrying'
+            return human_success, auto_evidence, dict(
+                carried_home=True, held=still_held, carry_check=carry_check,
+                lift_pose=list(lift), grasp_pose=list(grasp_pose))
+        print('  putting it back where it was instead')
+
     if auto and relocate_hold and auto_evidence['success'] is True:
         route = relocate.plan(grasp_pose, lift, rng)
         if route is not None:
@@ -374,16 +478,7 @@ def short_lift_and_release(session, grasp_pose, state, demo, auto=False, rng=Non
             return human_success, auto_evidence, relocation
         print('  no checked route to a new spot; putting it back where it was')
 
-    print('=== fixed low release ===')
-    release, clearance = pick.low_release_pose(
-        grasp_pose, clearance_mm=relocate.RELEASE_CLEARANCE_MM)
-    print('  lower to {:.1f} mm above grasp height'.format(clearance))
-    session.send(release, 1100, 1.8)
-    opened = list(session.pose)
-    opened[5] = gripper_state.OPEN_CMD
-    session.send(opened, 1200, 2.5)
-    session.send(list(arm_control.HOME_POSE), arm_control.HOMING_TIME_MS,
-                 arm_control.HOMING_TIME_MS / 1000.0 + 1.0)
+    low_release(session, grasp_pose)
     return human_success, auto_evidence, None
 
 
