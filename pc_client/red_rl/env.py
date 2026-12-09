@@ -244,6 +244,10 @@ class RedSweetApproachEnv(gym.Env):
     metadata = {'name': 'red_sweet_last_cm', 'version': 1,
                 'observation_names': list(OBSERVATION_NAMES),
                 'action_names': list(ACTION_NAMES), 'max_steps': MAX_STEPS}
+    # With the sweet centred on the gripper pixel the jaws close about 5 mm
+    # beyond its centre, away from the car (seen on many picks, 2026-12-09).
+    # expert_pick aims that much further in; observations are unchanged.
+    GRASP_AIM_IN_MM = 5.0
 
     def __init__(self, session=None, args=None, audit_root='datasets/red_sweet_rl',
                  seed=None):
@@ -511,6 +515,7 @@ class FakeRedSweetEnv(gym.Env):
 
     metadata = dict(RedSweetApproachEnv.metadata, name='red_sweet_last_cm_fake')
     MM_PER_PX = 0.18
+    GRASP_AIM_IN_MM = 0.0            # the fake's sweet is centred on the gripper pixel
     FRAME = (1280.0, 720.0)
 
     def __init__(self, seed=None):

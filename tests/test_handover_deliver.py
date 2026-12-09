@@ -1,7 +1,9 @@
 import contextlib
 import io
+import json
 import math
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy
@@ -325,10 +327,80 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(plan)
         self.assertIn('palm_down_or_unsure', status)
 
+    def test_a_palm_up_hand_without_depth_is_told_apart(self):
+        class PalmUp(object):
+            def detect(self, bgr, timestamp_ms=None):
+                return [SimpleNamespace(orientation='palm-up')]
+        clock = FakeClock()
+        plan, _, status = dl.watch(FakeStreams(clock), PalmUp(), HOME_HOLDING, None,
+                                   lambda palm: None, clock=clock, timeout_s=1.0,
+                                   locate=scripted([]))
+        self.assertIsNone(plan)
+        self.assertIn('palm_no_depth', status)
+        self.assertIn('palm_no_depth', dl.HINTS)
+
     def test_keeps_waiting_when_the_palm_is_out_of_reach(self):
         (plan, _, status), _, _ = self.run_watch([palm_at(230, 0, 70)] * 60, solve=lambda palm: None)
         self.assertIsNone(plan)
         self.assertIn('out_of_reach', status)
+
+
+class AuditPictureTests(unittest.TestCase):
+    def test_missing_depth_is_tinted_in_the_saved_picture(self):
+        import tempfile
+        import cv2
+        with tempfile.TemporaryDirectory() as folder:
+            clock = FakeClock()
+            audit = dl.Audit(folder, HOME_HOLDING, None, every_s=1.0, clock=clock, quiet=True)
+            depth = numpy.full((360, 640), 300, numpy.uint16)
+            depth[:, :320] = 0
+            bgr = numpy.full((720, 1280, 3), 200, numpy.uint8)
+            audit.frame(clock() + 2.0, bgr, [], 'palm_no_depth', None, None, depth)
+            audit.close()
+            entry = json.loads((Path(folder) / 'frames.jsonl').read_text(encoding='utf-8'))
+            self.assertAlmostEqual(entry['depth_valid'], 0.5)
+            saved = list(Path(folder).glob('live_*.jpg'))
+            self.assertEqual(len(saved), 1)
+            picture = cv2.imread(str(saved[0]))
+            self.assertGreater(int(picture[500, 300, 2]) - int(picture[500, 300, 0]), 50)
+            self.assertLess(abs(int(picture[500, 1000, 2]) - int(picture[500, 1000, 0])), 10)
+
+
+class LdpTests(unittest.TestCase):
+    def test_switches_the_protection_off_and_reports_the_camera_answer(self):
+        sent = []
+
+        class Service(object):
+            def call(self, request, timeout=None):
+                sent.append(dict(request))
+                return {'success': True, 'message': ''}
+        self.assertTrue(dl.set_ldp(None, False, make_service=Service))
+        self.assertEqual(sent, [{'data': False}])
+        self.assertFalse(dl.parse_args([]).keep_ldp)
+        self.assertTrue(dl.parse_args(['--keep-ldp']).keep_ldp)
+
+    def test_a_camera_that_does_not_answer_is_not_fatal(self):
+        class Silent(object):
+            def call(self, request, timeout=None):
+                raise RuntimeError('timed out')
+        self.assertFalse(quietly(dl.set_ldp, None, False, make_service=Silent))
+
+
+class GripTests(unittest.TestCase):
+    def test_picks_squeeze_less_than_the_picker_default(self):
+        args = dl.parse_args(['--execute', '--pick'])
+        self.assertEqual(args.squeeze, dl.PICK_SQUEEZE_MM)
+        settings = dl.session_args(args, False)
+        self.assertEqual(settings.squeeze_mm, 3.0)
+        self.assertEqual(gripper_state.grip_command(26.0, settings.squeeze_mm), 162)
+        self.assertEqual(dl.session_args(dl.parse_args(['--execute', '--pick', '--squeeze', '4']),
+                                         False).squeeze_mm, 4.0)
+
+    def test_squeeze_is_bounded_and_loads_close_to_160(self):
+        for bad in ('0.5', '7'):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                dl.parse_args(['--execute', '--pick', '--squeeze', bad])
+        self.assertEqual(dl.parse_args(['--execute', '--load']).grip, 160)
 
 
 class PrompterTests(unittest.TestCase):
@@ -461,6 +533,45 @@ class DeliverTests(unittest.TestCase):
         records = quietly(dl.deliver, self.args(count=3), session, None, audit, lambda number: False)
         self.assertEqual([r['outcome'] for r in records], ['no_sweet'])
         self.assertEqual(session.sent, [])
+
+    def test_keep_going_tries_every_round_with_a_pause_before_each_later_one(self):
+        session, audit, slept = StubSession(), StubAudit(), []
+        records = quietly(dl.deliver, self.args(count=3, keep_going=True, pause=20.0), session,
+                          None, audit, lambda number: False, sleep=slept.append)
+        self.assertEqual([r['outcome'] for r in records], ['no_sweet'] * 3)
+        self.assertEqual(slept, [20.0, 20.0])
+
+    def test_pause_comes_between_deliveries_not_before_the_first(self):
+        session, audit, slept = StubSession(), StubAudit(), []
+        records = quietly(dl.deliver, self.args(count=2, pause=5.0), session, None, audit,
+                          lambda number: True, sleep=slept.append)
+        self.assertEqual([r['outcome'] for r in records], ['released'] * 2)
+        self.assertEqual(slept, [5.0])
+        self.assertEqual(len(session.sent), 6)
+
+    def test_keep_going_also_passes_a_palm_that_never_came(self):
+        session, audit = StubSession(), StubAudit()
+        records = quietly(dl.deliver, self.args(count=2, keep_going=True,
+                                                target=palm_at(340, 0, 40)),
+                          session, None, audit, lambda number: True, sleep=lambda s: None)
+        self.assertEqual([r['outcome'] for r in records], ['not_delivered'] * 2)
+
+    def test_a_pick_that_cannot_start_is_a_miss_not_a_crash(self):
+        def fails(environment, carry_home):
+            raise RuntimeError('Preflight failed; the scene needs a person')
+        self.assertFalse(quietly(dl.picked_sweet, None, 1, run_pick=fails))
+        held = quietly(dl.picked_sweet, None, 1,
+                       run_pick=lambda environment, carry_home: {'holding': carry_home},
+                       describe=lambda number, result: 'held')
+        self.assertTrue(held)
+
+    def test_pause_and_keep_going_arguments(self):
+        self.assertEqual(dl.parse_args(['--execute', '--pick']).pause, dl.PICK_PAUSE_S)
+        self.assertEqual(dl.parse_args(['--execute', '--load']).pause, 0.0)
+        self.assertTrue(dl.parse_args(['--execute', '--pick', '--keep-going']).keep_going)
+        for bad in (['--execute', '--load', '--keep-going'], ['--execute', '--pick', '--pause', '-1']):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                dl.parse_args(bad)
 
     def test_palm_delivery_fits_the_table_at_home_then_goes(self):
         class Quiet(object):

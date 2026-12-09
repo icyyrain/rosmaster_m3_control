@@ -7,6 +7,7 @@
     python -m pc_client.handover.deliver --execute --load         # sweet put in the jaws by hand
     python -m pc_client.handover.deliver --execute --load --target 240,0,40   # drop into a cup there
     python -m pc_client.handover.deliver --execute --pick         # expert pick, carry HOME, deliver
+python -m pc_client.handover.deliver --execute --pick --count 5 --keep-going   # a new sweet each round
 
 Without --execute nothing is sent to the arm, which is assumed to be at HOME.
 
@@ -129,8 +130,24 @@ OPEN_MS = 300
 DROP_WAIT_S = 0.6
 RETURN_MS = 2000
 WAIT_TIMEOUT_S = 60.0
-LOAD_GRIP_CMD = 162             # where the expert's grip on the red sweet ended up
+# Grip on a sweet put in by hand: aperture 24.4 mm. 162 (23 mm) held every
+# delivery but sweets came out flattened after repeated grips (2026-12-09).
+LOAD_GRIP_CMD = 160
+# How much narrower than the measured sweet the expert pick closes. The
+# picker's 5 mm (165 on a 26 mm sweet) squashed sweets; 3 mm gives 162 there.
+PICK_SQUEEZE_MM = 3.0
+SQUEEZE_RANGE_MM = (1.0, 6.0)
 LOAD_S = 15.0                   # 10 s was too short to put the sweet in and step back
+# Between picked deliveries: time to put the next sweet down and take the hand
+# away before the next pick looks for it (picking does not yet pause for hands).
+PICK_PAUSE_S = 20.0
+# The depth camera's laser distance protection (LDP) switches the laser off
+# while anything is within about 13 cm, and whole depth frames come back empty
+# until it leaves: a palm held high, or a hand near the lens, stalled deliveries
+# for 15-60 s (2026-12-09). The arm looks down at the table, not at faces, so
+# it is switched off at start (the user's decision, 2026-12-09). The camera
+# turns it back on whenever it restarts.
+LDP_SERVICE = '/high_camera/set_ldp_enable'
 LOAD_CLOSE_MS = 2000            # slow enough to see the jaws coming and pull a hand away
 
 _TABLE = None
@@ -354,7 +371,8 @@ def locate_palms(hands, depth, colour_shape, pose, plane):
     for hand in hands:
         if hand.orientation != 'palm-up':
             continue
-        place = hand_detect.palm_in_3d(hand.palm, depth, colour_shape)
+        place = hand_detect.palm_in_3d(hand.palm, depth, colour_shape,
+                                       extra_px=hand_detect.palm_interior(hand.points))
         if place is None:
             continue
         found.append((hand, camera_to_base(place['camera_mm'], pose, plane)))
@@ -416,7 +434,7 @@ def watch(streams, detector, pose, plane, solve, clock=time.monotonic, timeout_s
     """Watch from `pose` until a settled palm the arm can reach.
 
     `solve(palm)` returns a plan or None. Returns (plan, palm, status); plan is
-    None on timeout. `report(t, bgr, hands, status, palm, moved)` sees every
+    None on timeout. `report(t, bgr, hands, status, palm, moved, depth)` sees every
     frame, for printing and the audit log.
     """
     gate = gate or SettleGate()
@@ -433,7 +451,12 @@ def watch(streams, detector, pose, plane, solve, clock=time.monotonic, timeout_s
         chosen = choose(locate(hands, depth, bgr.shape, pose, plane), previous)
         palm, moved = None, None
         if chosen is None:
-            status = 'palm_down_or_unsure' if hands else 'no_hand'
+            if not hands:
+                status = 'no_hand'
+            elif any(getattr(h, 'orientation', None) == 'palm-up' for h in hands):
+                status = 'palm_no_depth'        # seen palm up, but nowhere to put it
+            else:
+                status = 'palm_down_or_unsure'
             gate.add(t, None)
         else:
             palm = chosen[1]
@@ -450,11 +473,11 @@ def watch(streams, detector, pose, plane, solve, clock=time.monotonic, timeout_s
                     plan = solve(aim)
                     if plan is not None:
                         if report is not None:
-                            report(t, bgr, hands, 'go', palm, moved)
+                            report(t, bgr, hands, 'go', palm, moved, depth)
                         return plan, aim, 'go'
                     status = 'out_of_reach'
         if report is not None:
-            report(t, bgr, hands, status, palm, moved)
+            report(t, bgr, hands, status, palm, moved, depth)
     return None, None, 'timeout ({})'.format(status)
 
 
@@ -515,6 +538,7 @@ def let_go_at_home(session, say=print, sleep=time.sleep, warn_s=5.0):
 HINTS = {
     'no_hand': '请把手心朝上伸过来',
     'palm_down_or_unsure': '手心朝上，摊平',
+    'palm_no_depth': '手稍微挪一下',
     'too_close': '手再远一点',
     'too_far': '手再近一点',
     'off_to_side': '手往中间一点',
@@ -524,6 +548,7 @@ HINTS = {
     'out_of_reach_high': '手放低一点',
     'settling': '请保持不动',
     'go': '糖来了',
+    'next_sweet': '请放下一颗新糖，然后把手拿开',
 }
 HINT_HOLD_S = 0.6               # a verdict must last this long before it is shown
 OUT_OF_REACH_HIGH_MM = 120.0    # out of reach and this high: lower is the better advice
@@ -584,7 +609,7 @@ class Audit(object):
         self.deliveries = []
         self.prompter = Prompter()
 
-    def frame(self, t, bgr, hands, status, palm, moved, plan=None):
+    def frame(self, t, bgr, hands, status, palm, moved, depth=None, plan=None):
         elapsed = t - self.start
         entry = {'t': round(elapsed, 3), 'status': status,
                  'hands': [hand_detect.describe(h) for h in hands]}
@@ -592,6 +617,10 @@ class Audit(object):
             entry['palm_j1'] = [round(v, 1) for v in from_j1(palm)]
         if moved is not None:
             entry['moved_mm'] = round(moved, 1)
+        if depth is not None:
+            # Whole frames have come back with almost no depth for seconds on end
+            # while a sweet was held at HOME (2026-12-09, pick6 round 2).
+            entry['depth_valid'] = round(float((numpy.asarray(depth) > 0).mean()), 3)
         hint = self.prompter.update(t, status, palm)
         if hint is not None:
             entry['hint'] = hint
@@ -609,7 +638,14 @@ class Audit(object):
                 text += '  moved {:4.1f}'.format(moved)
         if not self.quiet:
             print(text, flush=True)
-        picture = hand_detect.annotate(bgr.copy(), hands)
+        picture = bgr.copy()
+        if depth is not None:
+            # Tint where depth is missing: a palm seen but not placed shows why.
+            holes = cv2.resize((numpy.asarray(depth) == 0).astype(numpy.uint8),
+                               (picture.shape[1], picture.shape[0]),
+                               interpolation=cv2.INTER_NEAREST).astype(bool)
+            picture[holes] = (0.6 * picture[holes] + 0.4 * numpy.array([0, 0, 255])).astype(numpy.uint8)
+        picture = hand_detect.annotate(picture, hands)
         if palm is not None:
             pixel = base_to_pixel(palm, self.pose, self.plane)
             if pixel is not None:
@@ -664,7 +700,9 @@ def fit_table(streams, rng, tries=10, pause=0.3, sleep=time.sleep):
 
 def session_args(args, execute):
     from pc_client.red_rl import env as red_env
-    return red_env.teacher_args(args.host, args.port, execute=execute)
+    settings = red_env.teacher_args(args.host, args.port, execute=execute)
+    settings.squeeze_mm = getattr(args, 'squeeze', PICK_SQUEEZE_MM)
+    return settings
 
 
 def parse_args(argv=None):
@@ -678,6 +716,12 @@ def parse_args(argv=None):
                              'put in, close.')
     source.add_argument('--pick', action='store_true',
                         help='With --execute: pick the red sweet with the expert and carry it HOME first.')
+    parser.add_argument('--pause', type=float,
+                        help='Seconds to wait before each round after the first, to put the next '
+                             'sweet down (default {:.0f} with --pick, else 0).'.format(PICK_PAUSE_S))
+    parser.add_argument('--keep-going', action='store_true',
+                        help='With --pick: after a missed pick or a palm that never came, go on '
+                             'with the next round instead of stopping.')
     parser.add_argument('--target', type=parse_target, metavar='FWD,LEFT,UP',
                         help='Deliver above this point (mm from the j1 axis, left positive, height '
                              'above the table) instead of a palm.')
@@ -687,6 +731,12 @@ def parse_args(argv=None):
     parser.add_argument('--load-s', type=float, default=LOAD_S)
     parser.add_argument('--grip', type=int, default=LOAD_GRIP_CMD,
                         help='Gripper command to close on a loaded sweet.')
+    parser.add_argument('--keep-ldp', action='store_true',
+                        help="Leave the depth camera's laser distance protection as it is "
+                             '(by default it is switched off at start).')
+    parser.add_argument('--squeeze', type=float, default=PICK_SQUEEZE_MM,
+                        help='With --pick: close this much narrower than the sweet, mm ({:.0f}-{:.0f}).'.format(
+                            *SQUEEZE_RANGE_MM))
     parser.add_argument('--clearance', type=float, default=RELEASE_CLEARANCE_MM,
                         help='Sweet centre above the palm or cup rim when the jaws open, mm '
                              '(at least {:.0f}).'.format(MIN_CLEARANCE_MM))
@@ -701,6 +751,14 @@ def parse_args(argv=None):
         parser.error('--execute needs a sweet in the jaws: add --load or --pick')
     if (args.load or args.pick) and not args.execute:
         parser.error('--load and --pick move the arm: they need --execute')
+    if args.keep_going and not args.pick:
+        parser.error('--keep-going is for --pick: a loaded sweet would be dropped at HOME')
+    if args.pause is None:
+        args.pause = PICK_PAUSE_S if args.pick else 0.0
+    if not 0.0 <= args.pause <= 120.0:
+        parser.error('--pause must be 0-120 s')
+    if not SQUEEZE_RANGE_MM[0] <= args.squeeze <= SQUEEZE_RANGE_MM[1]:
+        parser.error('--squeeze must be {:.0f}-{:.0f} mm'.format(*SQUEEZE_RANGE_MM))
     if args.clearance < MIN_CLEARANCE_MM:
         parser.error('--clearance below {:.0f} mm would press the sweet into the palm'.format(
             MIN_CLEARANCE_MM))
@@ -737,18 +795,67 @@ def dry_run(args, session, detector, audit, clock=time.monotonic):
     return records
 
 
+def set_ldp(client, enable, make_service=None):
+    """Switch the depth camera's laser distance protection; True if the camera accepted."""
+    import roslibpy
+    make_service = make_service or (lambda: roslibpy.Service(client, LDP_SERVICE, 'std_srvs/srv/SetBool'))
+    try:
+        reply = make_service().call(roslibpy.ServiceRequest({'data': bool(enable)}), timeout=5)
+    except Exception as error:
+        print("Could not switch the camera's laser distance protection: {}".format(error))
+        return False
+    return bool(reply.get('success'))
+
+
+def pause_for_next(seconds, sleep=time.sleep):
+    """Ask for the next sweet and wait `seconds` for it to be put down."""
+    say_hint('next_sweet')
+    print('  next pick in {:.0f} s'.format(seconds), flush=True)
+    sleep(seconds)
+
+
+def picked_sweet(environment, number, run_pick=None, describe=None):
+    """Pick and carry HOME; True if the sweet arrived in the jaws.
+
+    A pick that cannot start (no sweet in view, alignment lost, out of the
+    band) raises in the environment's reset, which has already sent the arm
+    HOME: that is a miss, not a crash, so a run can go on to the next sweet.
+    """
+    from pc_client.red_rl import expert_pick
+    run_pick = run_pick or expert_pick.run_pick
+    describe = describe or expert_pick.describe
+    try:
+        result = run_pick(environment, carry_home=True)
+    except RuntimeError as error:
+        print('  pick {}: could not start: {}'.format(number, error))
+        return False
+    print(describe(number, result))
+    return bool(result.get('holding'))
+
+
 def deliver(args, session, detector, audit, holding_source, on_released=None, clock=time.monotonic,
-            rng=None, fit=fit_table, locate=locate_palms):
-    """Up to --count real deliveries; stops at the first that does not happen. Returns the records."""
+            rng=None, fit=fit_table, locate=locate_palms, sleep=time.sleep):
+    """Up to --count real deliveries. Returns the records.
+
+    Stops at the first that does not happen, unless --keep-going (picked
+    sweets only), which goes on to the next round. With --pause, waits that
+    long before every round after the first for the next sweet to be put down.
+    """
     rng = rng if rng is not None else numpy.random.default_rng(7)
+    keep_going = getattr(args, 'keep_going', False)
+    pause_s = getattr(args, 'pause', 0.0) or 0.0
     records = []
     for number in range(1, args.count + 1):
+        if number > 1 and pause_s > 0:
+            pause_for_next(pause_s, sleep)
         print('\n=== delivery {}/{} ==='.format(number, args.count))
         record = dict(number=number, started=datetime.now().isoformat(timespec='seconds'))
         records.append(record)
         if not holding_source(number):
             record['outcome'] = 'no_sweet'
             audit.delivery(record)
+            if keep_going:
+                continue
             break
         if args.target is None:
             # Fitted here, at HOME with the sweet held: the camera model needs the HOME view.
@@ -776,6 +883,8 @@ def deliver(args, session, detector, audit, holding_source, on_released=None, cl
             print('No delivery: {}'.format(status))
             record['outcome'] = 'not_delivered'
             audit.delivery(record)
+            if keep_going:
+                continue        # the next pick first puts this sweet back where it was
             break
         record['plan'] = plan
         print(describe_plan(plan))
@@ -815,6 +924,12 @@ def main(argv=None):
     else:
         session = pick.Session(session_args(args, args.execute))
     closer = environment if environment is not None else session
+    if not args.keep_ldp:
+        if set_ldp(session.client, False):
+            print("Camera laser distance protection: off (a near hand no longer blanks the depth).")
+        else:
+            print("Camera laser distance protection: could not switch it off; depth may blank "
+                  'while a hand is near the lens.')
     if not session.streams.wait(10.0):
         print('No camera frames from ws://{}:{}'.format(args.host, args.port))
         closer.close()
@@ -833,9 +948,7 @@ def main(argv=None):
 
     def holding_source(number):
         if args.pick:
-            result = expert_pick.run_pick(environment, carry_home=True)
-            print(expert_pick.describe(number, result))
-            return bool(result.get('holding'))
+            return picked_sweet(environment, number)
         if number == 1:
             session.send(list(arm_control.HOME_POSE), arm_control.HOMING_TIME_MS,
                          collect.full_wait(session, arm_control.HOMING_TIME_MS, 0.5))

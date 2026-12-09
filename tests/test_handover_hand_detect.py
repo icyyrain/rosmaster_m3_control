@@ -100,6 +100,23 @@ class PalmIn3dTests(unittest.TestCase):
         self.assertAlmostEqual(place['camera_mm'][0], 0.0, delta=3.0)
         self.assertAlmostEqual(place['height_mm'], 100.0, delta=1.0)
 
+    def test_a_hole_at_the_centre_is_filled_from_the_rest_of_the_palm(self):
+        depth = numpy.full((360, 640), 400, numpy.uint16)
+        depth[170:190, 310:330] = 0                       # the centre has no depth
+        depth[100:110, 350:360] = 150                     # one sample sees something near
+        centre = (640.0, 360.0)
+        self.assertIsNone(hd.palm_in_3d(centre, depth, (720, 1280)))
+        extra = [(560.0, 300.0), (720.0, 300.0), (560.0, 420.0), (720.0, 420.0), (710.0, 210.0)]
+        place = hd.palm_in_3d(centre, depth, (720, 1280), extra_px=extra)
+        self.assertAlmostEqual(place['camera_mm'][2], 400.0)
+
+    def test_palm_interior_lies_halfway_to_each_palm_point(self):
+        interior = hd.palm_interior(RIGHT_PALM)
+        self.assertEqual(len(interior), len(hd.PALM_POINTS))
+        centre = hd.palm_centre(RIGHT_PALM)
+        for point, index in zip(interior, hd.PALM_POINTS):
+            numpy.testing.assert_allclose(point, (centre + RIGHT_PALM[index][:2]) / 2.0)
+
     def test_no_depth_gives_nothing(self):
         depth = numpy.zeros((360, 640), numpy.uint16)
         self.assertIsNone(hd.palm_in_3d((640, 360), depth, (720, 1280)))

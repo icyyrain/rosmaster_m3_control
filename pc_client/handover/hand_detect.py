@@ -120,18 +120,36 @@ def palm_centre(points):
     return points[list(PALM_POINTS)].mean(axis=0)
 
 
-def palm_in_3d(centre_px, depth, colour_shape, plane=None, radius=3):
+def palm_interior(points):
+    """Pixels halfway between the palm centre and each palm point: inside the palm.
+
+    Extra places to read the palm's depth. Near objects leave wide bands with
+    no depth beside them; the sweet held at HOME sits just below the palm in
+    the image and blanked the palm centre of near palms for whole rounds
+    (2026-12-09, pick5).
+    """
+    points = numpy.asarray(points, float)[:, :2]
+    palm = points[list(PALM_POINTS)]
+    centre = palm.mean(axis=0)
+    return [tuple((centre + p) / 2.0) for p in palm]
+
+
+def palm_in_3d(centre_px, depth, colour_shape, plane=None, radius=3, extra_px=()):
     """{'camera_mm': [x, y, z], 'height_mm': h or None} for a colour pixel, or None.
 
     Depth is looked up by scaling the pixel to the depth image (the two sensors
     are about 12 mm apart and not registered), then back-projected with the
-    depth intrinsics.
+    depth intrinsics. With `extra_px` (other pixels on the same palm), the
+    depth is the median over every one of them that has any.
     """
     if depth is None:
         return None
-    z = capture.depth_at(depth, colour_shape, centre_px[0], centre_px[1], radius=radius)
-    if z is None:
+    readings = [capture.depth_at(depth, colour_shape, x, y, radius=radius)
+                for x, y in [tuple(centre_px[:2])] + [tuple(p[:2]) for p in extra_px]]
+    readings = [r for r in readings if r is not None]
+    if not readings:
         return None
+    z = float(numpy.median(readings))
     u = centre_px[0] * depth.shape[1] / float(colour_shape[1])
     v = centre_px[1] * depth.shape[0] / float(colour_shape[0])
     point = numpy.array([(u - table_plane.CX_DEPTH) * z / table_plane.FX_DEPTH,

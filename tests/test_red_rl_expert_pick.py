@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from pc_client.red_rl import env as red_env
+from pc_client.red_rl import expert as expert_module
 from pc_client.red_rl import expert_pick
 from pc_client.red_rl.run_expert import MAX_MISSES
 
@@ -41,6 +42,7 @@ class ExpertPickTests(unittest.TestCase):
 
     def test_reset_asks_for_no_offset_and_no_relocation(self):
         environment = mock.Mock()
+        environment.GRASP_AIM_IN_MM = 0.0
         environment.reset.return_value = (red_env.encode(
             (707.0, 680.0, 3000.0), 0.5, [90, 18, 62, 24], 0), {'episode': 'e1'})
         environment.step.return_value = (None, 1.0, True, False, {'outcome': 'held'})
@@ -51,6 +53,31 @@ class ExpertPickTests(unittest.TestCase):
         self.assertEqual(result['episode'], 'e1')
         self.assertTrue(result['closed'])
         self.assertEqual(result['align_px'], 0.0)
+
+    def test_real_grasps_are_aimed_in_and_the_fake_ones_are_not(self):
+        self.assertEqual(red_env.RedSweetApproachEnv.GRASP_AIM_IN_MM, 5.0)
+        self.assertEqual(red_env.FakeRedSweetEnv.GRASP_AIM_IN_MM, 0.0)
+        shift = expert_module.aim_shift_px(5.0)
+        self.assertAlmostEqual(shift, 5.0 / expert_module.MM_PER_PX)
+        at_pixel = red_env.encode((707.0, 680.0, 3000.0), 0.5, [90, 18, 62, 24], 3)
+        aimed = red_env.encode((707.0, 680.0 - shift, 3000.0), 0.5, [90, 18, 62, 24], 3)
+        self.assertEqual(expert_module.expert(at_pixel)[3], 1.0)     # unaimed: close here
+        action = expert_module.expert(at_pixel, aim_in_mm=5.0)
+        self.assertEqual(action[3], -1.0)                             # aimed: not yet
+        self.assertLess(action[0], 0.0)                               # move in, toward the car
+        self.assertEqual(expert_module.expert(aimed, aim_in_mm=5.0)[3], 1.0)
+
+    def test_run_pick_aims_where_the_environment_says(self):
+        environment = mock.Mock()
+        environment.GRASP_AIM_IN_MM = 5.0
+        shift = expert_module.aim_shift_px(5.0)
+        environment.reset.return_value = (red_env.encode(
+            (707.0, 680.0 - shift, 3000.0), 0.5, [90, 18, 62, 24], 0), {'episode': 'e1'})
+        environment.step.return_value = (None, 1.0, True, False, {'outcome': 'held'})
+        result = expert_pick.run_pick(environment)
+        self.assertEqual(environment.step.call_args.args[0][3], 1.0)  # closed on the aim
+        self.assertEqual(result['align_px'], 0.0)
+        self.assertIn('from the aim', expert_pick.describe(1, result))
 
     def test_two_misses_in_a_row_stop_the_run(self):
         miss = dict(outcome='not_held', reward=0.0, steps=12, closed=True,

@@ -22,7 +22,8 @@ creep, and the one to build the demo on. It writes no training data; each pick
 leaves an audit folder (photos and episode.json) under --audit-root.
 
 For every pick that closed it prints the calibrated height above the grasp
-height and the sweet's distance from the gripper pixel, both as the expert saw
+height and the sweet's distance from the point the expert aims at (the gripper
+pixel moved by the environment's GRASP_AIM_IN_MM), both as the expert saw
 them when it decided to close.
 """
 
@@ -43,15 +44,28 @@ from pc_client.red_rl.run_expert import MAX_MISSES
 PICK_OPTIONS = {'start_offset': False, 'relocate': False}
 
 
-def close_metrics(observation):
-    """Height above the grasp height and pixel error the close was based on."""
+def aim_of(environment):
+    """How far in from the gripper pixel this environment's grasps are aimed, mm."""
+    return float(getattr(environment, 'GRASP_AIM_IN_MM', 0.0))
+
+
+def close_metrics(observation, aim_in_mm=0.0):
+    """Height above the grasp height and pixel error from the aim the close was based on."""
     dx, dy, visible, height, _ = expert_module.read(observation)
+    dy += expert_module.aim_shift_px(aim_in_mm)
     return dict(height_above_grasp_mm=round(float(height), 2),
                 align_px=round(math.hypot(dx, dy), 1) if visible else None)
 
 
-def run_pick(environment, policy=expert_module.expert, carry_home=False):
-    """One episode without the start offset; returns a summary dict."""
+def run_pick(environment, policy=None, carry_home=False):
+    """One episode without the start offset; returns a summary dict.
+
+    The default policy is the expert aimed GRASP_AIM_IN_MM in from the gripper pixel.
+    """
+    aim = aim_of(environment)
+    if policy is None:
+        def policy(observation):
+            return expert_module.expert(observation, aim_in_mm=aim)
     options = dict(PICK_OPTIONS)
     if carry_home:
         options['carry_home'] = True
@@ -71,7 +85,7 @@ def run_pick(environment, policy=expert_module.expert, carry_home=False):
                           reason=info.get('reason'),
                           holding=bool(info.get('holding', False)))
             if closing:
-                result.update(close_metrics(decided_on))
+                result.update(close_metrics(decided_on, aim))
             return result
 
 
@@ -79,7 +93,7 @@ def describe(number, result):
     text = '  pick {}: {} after {} steps'.format(number, result['outcome'], result['steps'])
     if result['closed']:
         align = result.get('align_px')
-        text += '; closed {:+.1f} mm from the grasp height, {} from the gripper pixel'.format(
+        text += '; closed {:+.1f} mm from the grasp height, {} from the aim'.format(
             result['height_above_grasp_mm'],
             'sweet not in view' if align is None else '{:.0f} px'.format(align))
     if result.get('episode'):

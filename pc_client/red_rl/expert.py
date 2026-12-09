@@ -12,6 +12,11 @@ What it does each step, like the rule creep it replaces:
   * vertical: descend toward the grasp height, slowly while badly aligned;
   * close once within HEIGHT_READY_MM of the grasp height and ALIGN_PX of the
     gripper pixel, or on the last step if it got low enough to try.
+
+`aim_in_mm` moves the point it centres the sweet on: the gripper stops that
+much further in than "sweet at the gripper pixel". The real arm needs it (see
+RedSweetApproachEnv.GRASP_AIM_IN_MM); the kinematic fake and the learner's
+corrections use 0, so the observation and the grasp region keep their meaning.
 """
 
 import math
@@ -42,8 +47,18 @@ def read(observation):
             int(round(o[_index('step_fraction')] * red_env.MAX_STEPS)))
 
 
-def expert(observation):
+def aim_shift_px(aim_in_mm):
+    """Pixels to add to target_dy so that centring it stops `aim_in_mm` further in.
+
+    A sweet low in the image means the gripper is beyond it; aiming the sweet
+    higher, at gripper pixel y - shift, stops the gripper short by aim_in_mm.
+    """
+    return aim_in_mm / MM_PER_PX
+
+
+def expert(observation, aim_in_mm=0.0):
     dx, dy, visible, height, step = read(observation)
+    dy += aim_shift_px(aim_in_mm)
     limit = cartesian.MAX_STEP_MM
     if not visible:
         return np.asarray([0.0, 0.0, LOST_CLIMB_MM / limit, -1.0], dtype=np.float32)

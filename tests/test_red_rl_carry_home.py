@@ -153,6 +153,7 @@ class EnvHoldingTests(unittest.TestCase):
 class ExpertPickCarryTests(unittest.TestCase):
     def test_carry_home_is_asked_for_in_the_reset(self):
         environment = mock.Mock()
+        environment.GRASP_AIM_IN_MM = 0.0
         environment.reset.return_value = (red_env.encode(
             (707.0, 680.0, 3000.0), 0.5, [90, 18, 62, 24], 0), {'episode': 'e1'})
         environment.step.return_value = (None, 1.0, True, False,
