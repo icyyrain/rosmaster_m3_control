@@ -59,8 +59,15 @@ class SweetPointTests(unittest.TestCase):
     def test_sweet_sits_grip_depth_beyond_the_gripper_origin(self):
         for pose in ([90, 38, 69, 16, 90, GRIP], [90, 120, 0, 0, 90, GRIP], [100, 24, 75, 27, 90, GRIP]):
             sweet, _ = dl.sweet_point(pose)
-            self.assertAlmostEqual(numpy.linalg.norm(sweet - kinematics.gripper_mm(pose)),
-                                   dl.SWEET_BELOW_ORIGIN_MM, places=6)
+            origin = kinematics.gripper_mm(dl.model_angles(pose))
+            self.assertAlmostEqual(numpy.linalg.norm(sweet - origin), dl.SWEET_BELOW_ORIGIN_MM, places=6)
+
+    def test_joint_1_servo_turns_against_the_urdf(self):
+        self.assertEqual(dl.model_angles([100, 30, 72, 18, 90, GRIP])[0], 80)
+        right = dl.sweet_point([100, 30, 72, 18, 90, GRIP])[0]
+        left = dl.sweet_point([80, 30, 72, 18, 90, GRIP])[0]
+        self.assertLess(right[1], 0.0)
+        self.assertGreater(left[1], 0.0)
 
     def test_pitch_matches_the_reach_check_poses(self):
         # Model pitch of the jaws at the poses checked on the arm (docs: 63/60/54/45 deg).
@@ -77,7 +84,8 @@ class SolveReleaseTests(unittest.TestCase):
         expected = palm[2] + clearance + dl.COMMAND_MARGIN_MM
         self.assertAlmostEqual(dl.sweet_height(plan['pose']), expected, delta=2.0)
         self.assertGreaterEqual(pitch, dl.MIN_PITCH_DEG)
-        self.assertGreaterEqual(plan['path_lowest_mm'], expected - dl.PATH_DIP_MM)
+        self.assertGreaterEqual(plan['path_lowest_mm'],
+                                min(expected, dl.sweet_height(HOME_HOLDING)) - dl.PATH_DIP_MM)
         self.assertEqual(plan['pose'][4], arm_control.HOME_POSE[4])
         self.assertEqual(plan['pose'][5], GRIP)
         self.assertLessEqual(plan['move_ms'], dl.MAX_MOVE_MS)
@@ -97,12 +105,20 @@ class SolveReleaseTests(unittest.TestCase):
         plan = dl.solve_release(palm, GRIP, HOME_HOLDING, clearance_mm=80.0)
         self.check_plan(palm, plan, clearance=80.0)
 
-    def test_left_turns_joint_1_up_in_the_model(self):
-        # Model sign only; the real arm's sign is checked by turning j1.
+    def test_left_turns_the_joint_1_servo_down(self):
+        # Cup test 2: a larger joint 1 command turns the real arm right.
         left = dl.solve_release(palm_at(240, 60, 70), GRIP, HOME_HOLDING)
         right = dl.solve_release(palm_at(240, -60, 70), GRIP, HOME_HOLDING)
-        self.assertGreater(left['pose'][0], 90)
-        self.assertLess(right['pose'][0], 90)
+        self.assertLess(left['pose'][0], 90)
+        self.assertGreater(right['pose'][0], 90)
+        self.assertEqual(left['model_pose'][0], 180 - left['pose'][0])
+
+    def test_a_high_palm_close_in_is_reachable(self):
+        # The sweet rises from HOME to get there; that is not a dip.
+        palm = palm_at(200, 0, 140)
+        plan = dl.solve_release(palm, GRIP, HOME_HOLDING)
+        self.check_plan(palm, plan)
+        self.assertGreater(plan['release_height_mm'], dl.sweet_height(HOME_HOLDING))
 
     def test_too_far_or_too_high_is_refused(self):
         self.assertIsNone(dl.solve_release(palm_at(330, 0, 70), GRIP, HOME_HOLDING))
@@ -154,8 +170,18 @@ class CameraToBaseTests(unittest.TestCase):
         palm = dl.camera_to_base(self.POINT, HOME_HOLDING, None)
         forward, left, up = dl.from_j1(palm)
         self.assertAlmostEqual(forward, 230.0, delta=5.0)
-        self.assertAlmostEqual(left, -30.0, delta=5.0)
+        self.assertAlmostEqual(left, -30.0 + dl.CAMERA_LEFT_SHIFT_MM, delta=5.0)
         self.assertAlmostEqual(up, 70.0, delta=5.0)
+
+    def test_measured_sideways_error_is_taken_out(self):
+        shifted = dl.camera_to_base(self.POINT, HOME_HOLDING, None)
+        old = dl.CAMERA_LEFT_SHIFT_MM
+        try:
+            dl.CAMERA_LEFT_SHIFT_MM = 0.0
+            raw = dl.camera_to_base(self.POINT, HOME_HOLDING, None)
+        finally:
+            dl.CAMERA_LEFT_SHIFT_MM = old
+        numpy.testing.assert_allclose(shifted - raw, [0.0, old, 0.0], atol=1e-9)
 
     def test_pixel_round_trip(self):
         plane = model_plane(HOME_HOLDING, 4.0)
@@ -305,6 +331,40 @@ class WatchTests(unittest.TestCase):
         self.assertIn('out_of_reach', status)
 
 
+class PrompterTests(unittest.TestCase):
+    def test_a_verdict_is_shown_once_it_has_held(self):
+        prompter = dl.Prompter(hold_s=0.6)
+        self.assertIsNone(prompter.update(0.0, 'too_far'))
+        self.assertIsNone(prompter.update(0.5, 'too_far'))
+        self.assertEqual(prompter.update(0.7, 'too_far'), 'too_far')
+        self.assertIsNone(prompter.update(1.0, 'too_far'))          # not repeated
+
+    def test_flicker_shows_nothing_but_go_is_immediate(self):
+        prompter = dl.Prompter(hold_s=0.6)
+        for step, status in enumerate(['too_far', 'settling'] * 5):
+            self.assertIsNone(prompter.update(step * 0.1, status))
+        self.assertEqual(prompter.update(1.1, 'go'), 'go')
+
+    def test_out_of_reach_advice_depends_on_height(self):
+        self.assertEqual(dl.hint_key('out_of_reach', palm_at(285, 0, 90)), 'out_of_reach_far')
+        self.assertEqual(dl.hint_key('out_of_reach', palm_at(250, 0, 150)), 'out_of_reach_high')
+        self.assertEqual(dl.hint_key('timeout (x)'), 'timeout (x)')
+        for key in ('no_hand', 'palm_down_or_unsure', 'too_close', 'too_far', 'off_to_side',
+                    'too_low', 'too_high', 'settling', 'go'):
+            self.assertIn(key, dl.HINTS)
+
+    def test_said_with_the_key_and_survives_a_console_without_chinese(self):
+        lines = []
+        dl.say_hint('too_far', out=lambda text, flush=False: lines.append(text))
+        self.assertIn('too_far', lines[0])
+
+        def ascii_only(text, flush=False):
+            text.encode('ascii')
+            lines.append(text)
+        dl.say_hint('too_far', out=ascii_only)
+        self.assertEqual(lines[-1], '>> (too_far)')
+
+
 class HandOverTests(unittest.TestCase):
     PLAN = dict(pose=[90, 38, 69, 16, 90, GRIP], move_ms=2460)
 
@@ -360,8 +420,10 @@ class ArgsTests(unittest.TestCase):
         self.assertTrue(self.parse('--execute', '--load').load)
 
     def test_clearance_floor(self):
+        self.assertEqual(self.parse().clearance, dl.RELEASE_CLEARANCE_MM)
+        self.assertEqual(self.parse('--clearance', '20').clearance, 20.0)
         with self.assertRaises(SystemExit):
-            self.parse('--clearance', '20')
+            self.parse('--clearance', '5')
 
     def test_target_is_measured_from_the_j1_axis(self):
         args = self.parse('--target', '240,-20,40')

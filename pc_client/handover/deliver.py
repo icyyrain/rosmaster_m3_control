@@ -22,7 +22,7 @@ How a delivery goes, from the measurements in docs/HANDOVER_DEMO.md:
   the first 4-8 s. The arm leaves only once the palm has stayed within
   SETTLE_SPREAD_MM for SETTLE_WINDOW_S; after that the measured drift was
   about 2 cm (p95) over the next 3 s, and at most 18 mm upwards.
-* **Release well above it.** The sweet (GRIP_DEPTH_MM below the gripper
+* **Release just above it.** The sweet (GRIP_DEPTH_MM below the gripper
   origin) is put RELEASE_CLEARANCE_MM above the palm, plus COMMAND_MARGIN_MM
   because the real arm sits up to 9 mm below the model. The pose is solved by
   search over joints 2-4, preferring the jaws pointing down, and the joint
@@ -69,12 +69,33 @@ _ARM1_ORIGIN_MM = numpy.asarray(_ARM1['xyz']) * 1000.0
 J1_AXIS_MM = _ARM1_ORIGIN_MM[:2]
 
 SWEET_BELOW_ORIGIN_MM = pick.GRIP_DEPTH_MM     # finger pads, and the held sweet, sit here
-RELEASE_CLEARANCE_MM = 50.0     # sweet above the palm when the jaws open
+# Sweet centre above the palm (or a cup rim) when the jaws open. It was 50 mm
+# so that the jaws could never touch a hand that rose (up to 18 mm in 3 s);
+# on 2026-12-09 the user judged the arm light enough that a touch does no
+# harm, and a 60 mm drop at 57-59 degrees landed 2 cm long in the cup test,
+# so the sweet is now taken down to just above the palm for accuracy.
+RELEASE_CLEARANCE_MM = 30.0
+MIN_CLEARANCE_MM = 10.0         # lower would press the sweet into the palm
 COMMAND_MARGIN_MM = 10.0        # the arm measured 0-9 mm below the model at release poses
-MIN_PITCH_DEG = 45.0            # jaws at least this far from horizontal, pointing down
+# Jaws at least this far from horizontal, pointing down. 45 degrees left palms
+# 28-29 cm out unreachable and the arm waiting with no visible reason
+# (2026-12-09); deliveries at 48-51 degrees landed as well as steeper ones, so
+# 40 buys 1-1.5 cm of reach.
+MIN_PITCH_DEG = 40.0
 # Measured at HOME and four release poses: the camera looks 4-5 degrees further
 # down than the model says. Used only when no table plane is available.
 CAMERA_EXTRA_DOWN_DEG = 4.5
+# The camera puts things about 30 mm further right than they are, measured
+# against the arm itself on 2026-12-09: palms held over marks on the arm's
+# centre line came out 20-47 mm right (three marks), a cup 6 cm left came out
+# about 27 mm right of that, while a cup drop at j1 = 90 landed with no
+# sideways error. Provisional, to be checked by dropping into a real palm.
+CAMERA_LEFT_SHIFT_MM = 30.0
+# The joint 1 servo turns the arm the opposite way to the URDF joint: a larger
+# command turns it right. Seen in the measured image Jacobian
+# (reach_candy.J_ALIGN: +1 degree moves the picture 11.7 px left) and in cup
+# test 2 (2026-12-09), where 105 meant for a cup on the left went right.
+J1_SERVO_SIGN = -1
 
 SEARCH_J2 = numpy.arange(0, 101)
 SEARCH_J3 = numpy.arange(0, 131)
@@ -84,7 +105,7 @@ RADIUS_TOLERANCE_MM = 2.0
 HEIGHT_TOLERANCE_MM = 1.5
 POSITION_CHECK_MM = 4.0         # after rounding joint 1: 0.5 degree at 280 mm is 2.4 mm
 TRAVEL_WEIGHT = 0.1             # one degree of jaw pitch is worth ten of joint travel
-PATH_DIP_MM = 5.0               # how far below the release height the path may go
+PATH_DIP_MM = 5.0               # how far below the lower end the path may go
 
 # Where palms are taken, from the j1 axis. Measured palms: 196-270 mm out,
 # -73..+9 mm sideways, 41-120 mm up (p5-p95); poses beyond about 280 mm out
@@ -109,7 +130,8 @@ DROP_WAIT_S = 0.6
 RETURN_MS = 2000
 WAIT_TIMEOUT_S = 60.0
 LOAD_GRIP_CMD = 162             # where the expert's grip on the red sweet ended up
-LOAD_S = 10.0
+LOAD_S = 15.0                   # 10 s was too short to put the sweet in and step back
+LOAD_CLOSE_MS = 2000            # slow enough to see the jaws coming and pull a hand away
 
 _TABLE = None
 
@@ -141,9 +163,20 @@ def _sweet_table():
     return _TABLE
 
 
+def model_angles(pose):
+    """Servo commands -> the URDF's joint angles in servo degrees (joint 1 turns the other way)."""
+    model = list(pose)
+    model[0] = kinematics.SERVO_ZERO_DEG + J1_SERVO_SIGN * (pose[0] - kinematics.SERVO_ZERO_DEG)
+    return model
+
+
 def sweet_point(pose):
-    """(position, pitch): where a held sweet sits in base_link (mm, model z) and the jaw pitch (+ down)."""
+    """(position, pitch): where a held sweet sits in base_link (mm, model z) and the jaw pitch (+ down).
+
+    `pose` is servo commands, like every pose in this module.
+    """
     joints = kinematics.JOINTS
+    pose = model_angles(pose)
     arm5 = kinematics.arm4_frame(pose) @ kinematics._transform(
         joints['arm5_Joint'], math.radians(pose[4] - kinematics.SERVO_ZERO_DEG))
     origin = (arm5 @ kinematics._transform(joints['Gripping_Joint']))[:3, 3] * 1000.0
@@ -196,7 +229,7 @@ def solve_release(palm, gripper_cmd, start_pose=arm_control.HOME_POSE,
     a, b, c = numpy.unravel_index(numpy.argmin(numpy.where(fits, cost, numpy.inf)), cost.shape)
     vector = sweet[a, b, c]
     turn = math.atan2(local[1], local[0]) - math.atan2(vector[1], vector[0])
-    j1 = int(round(kinematics.SERVO_ZERO_DEG + math.degrees(turn)))
+    j1 = int(round(kinematics.SERVO_ZERO_DEG + J1_SERVO_SIGN * math.degrees(turn)))
     if not J1_BAND[0] <= j1 <= J1_BAND[1]:
         return None
     pose = [j1, int(SEARCH_J2[a]), int(SEARCH_J3[b]), int(SEARCH_J4[c]),
@@ -206,10 +239,13 @@ def solve_release(palm, gripper_cmd, start_pose=arm_control.HOME_POSE,
     if (math.hypot(reached[0] - palm[0], reached[1] - palm[1]) > POSITION_CHECK_MM
             or abs(height - release_height) > HEIGHT_TOLERANCE_MM + 0.5):
         return None
+    # Never lower than the lower end of the move: from HOME down to a palm that
+    # is the release pose, but a high palm close in sits above the sweet at HOME.
     lowest = path_lowest(start_pose, pose)
-    if lowest < release_height - PATH_DIP_MM:
+    if lowest < min(release_height, sweet_height(start_pose)) - PATH_DIP_MM:
         return None
-    return dict(pose=pose, pitch_deg=round(reached_pitch, 1),
+    return dict(pose=pose, model_pose=[round(v, 1) for v in model_angles(pose)],
+                pitch_deg=round(reached_pitch, 1),
                 sweet_mm=[round(float(reached[0]), 1), round(float(reached[1]), 1), round(height, 1)],
                 release_height_mm=round(release_height, 1), path_lowest_mm=round(lowest, 1),
                 travel_deg=int(max(abs(pose[j] - start_pose[j]) for j in range(4))),
@@ -219,8 +255,9 @@ def solve_release(palm, gripper_cmd, start_pose=arm_control.HOME_POSE,
 # ---- camera to base -------------------------------------------------------------------
 
 def camera_pose(pose):
-    """(rotation optical -> base_link, camera origin in mm) from the model."""
-    camera = kinematics.arm4_frame(pose) @ kinematics._transform(kinematics.JOINTS['DCW2_Joint'])
+    """(rotation optical -> base_link, camera origin in mm) from the model, for servo commands."""
+    camera = kinematics.arm4_frame(model_angles(pose)) @ kinematics._transform(
+        kinematics.JOINTS['DCW2_Joint'])
     return camera[:3, :3] @ R_OPTICAL_TO_LINK, camera[:3, 3] * 1000.0
 
 
@@ -262,7 +299,8 @@ def camera_to_base(point, pose, plane=None, extra_down_deg=CAMERA_EXTRA_DOWN_DEG
     camera is turned so that the table normal points straight up and the
     height is measured from the table itself; the model supplies only the
     camera's position and its heading. Without it the model is used with the
-    measured extra downward tilt.
+    measured extra downward tilt. Either way the result is moved
+    CAMERA_LEFT_SHIFT_MM to the left, the measured sideways error.
     """
     rotation, origin = corrected_camera(pose, plane, extra_down_deg)
     p = numpy.asarray(point, float)
@@ -271,13 +309,14 @@ def camera_to_base(point, pose, plane=None, extra_down_deg=CAMERA_EXTRA_DOWN_DEG
         height = float(numpy.asarray(plane[0], float) @ p + float(plane[1]))
     else:
         height = float(q[2]) - kinematics.MODEL_MINUS_MEASURED_MM
-    return numpy.array([q[0], q[1], height])
+    return numpy.array([q[0], q[1] + CAMERA_LEFT_SHIFT_MM, height])
 
 
 def base_to_pixel(xyz, pose, plane=None, extra_down_deg=CAMERA_EXTRA_DOWN_DEG):
     """Colour pixel of a base_link point given as [x, y, height above table], or None if behind."""
     rotation, origin = corrected_camera(pose, plane, extra_down_deg)
-    q = numpy.array([xyz[0], xyz[1], xyz[2] + kinematics.MODEL_MINUS_MEASURED_MM])
+    q = numpy.array([xyz[0], xyz[1] - CAMERA_LEFT_SHIFT_MM,
+                     xyz[2] + kinematics.MODEL_MINUS_MEASURED_MM])
     p = rotation.T @ (q - origin)
     if p[2] <= 1.0:
         return None
@@ -450,14 +489,15 @@ def hand_over(session, plan, detector=None, audit=None, name='release.jpg', cloc
                 home_s=round(clock() - start, 2), hands_at_release=seen)
 
 
-def load_sweet(session, grip_cmd=LOAD_GRIP_CMD, seconds=LOAD_S, sleep=time.sleep, say=print):
+def load_sweet(session, grip_cmd=LOAD_GRIP_CMD, seconds=LOAD_S, sleep=time.sleep, say=print,
+               close_ms=LOAD_CLOSE_MS):
     """Open at HOME, give `seconds` to put the sweet between the jaws, close on it."""
     session.send(collect.holding_home_pose(gripper_state.OPEN_CMD), arm_control.HOMING_TIME_MS,
                  collect.full_wait(session, arm_control.HOMING_TIME_MS, 0.3))
     say('Jaws open: put the sweet between them and take your hand away. '
         'Closing in {:.0f} s.'.format(seconds))
     sleep(seconds)
-    session.send(collect.holding_home_pose(grip_cmd), 800, collect.full_wait(session, 800, 0.4))
+    session.send(collect.holding_home_pose(grip_cmd), close_ms, collect.full_wait(session, close_ms, 0.4))
     say('Jaws closed on the sweet ({}).'.format(grip_cmd))
 
 
@@ -466,6 +506,66 @@ def let_go_at_home(session, say=print, sleep=time.sleep, warn_s=5.0):
     say('Still holding the sweet: opening the jaws at HOME in {:.0f} s, catch it.'.format(warn_s))
     sleep(warn_s)
     session.send(list(arm_control.HOME_POSE), 800, collect.full_wait(session, 800, 0.3))
+
+
+# ---- telling the person what to do ----------------------------------------------------
+
+# What to say for each verdict. The arm standing still gives no clue why;
+# these are printed now and are meant for the screen later.
+HINTS = {
+    'no_hand': '请把手心朝上伸过来',
+    'palm_down_or_unsure': '手心朝上，摊平',
+    'too_close': '手再远一点',
+    'too_far': '手再近一点',
+    'off_to_side': '手往中间一点',
+    'too_low': '手再抬高一点',
+    'too_high': '手放低一点',
+    'out_of_reach_far': '手再近一点',
+    'out_of_reach_high': '手放低一点',
+    'settling': '请保持不动',
+    'go': '糖来了',
+}
+HINT_HOLD_S = 0.6               # a verdict must last this long before it is shown
+OUT_OF_REACH_HIGH_MM = 120.0    # out of reach and this high: lower is the better advice
+
+
+def hint_key(status, palm=None):
+    """The HINTS key for a watch verdict; 'out_of_reach' is split into far and high."""
+    if status == 'out_of_reach':
+        if palm is not None and from_j1(palm)[2] > OUT_OF_REACH_HIGH_MM:
+            return 'out_of_reach_high'
+        return 'out_of_reach_far'
+    return status
+
+
+class Prompter(object):
+    """Which hint to show, once a verdict has held for `hold_s` (go at once), never twice running."""
+
+    def __init__(self, hold_s=HINT_HOLD_S):
+        self.hold_s = hold_s
+        self.candidate, self.since, self.shown = None, None, None
+
+    def update(self, t, status, palm=None):
+        """The HINTS key to show now, or None if nothing new is to be shown."""
+        key = hint_key(status, palm)
+        if key not in HINTS:
+            return None
+        if key != self.candidate:
+            self.candidate, self.since = key, t
+        if key == self.shown:
+            return None
+        if key == 'go' or t - self.since >= self.hold_s:
+            self.shown = key
+            return key
+        return None
+
+
+def say_hint(key, out=print):
+    line = '>> {}  ({})'.format(HINTS[key], key)
+    try:
+        out(line, flush=True)
+    except UnicodeEncodeError:              # a console that cannot show Chinese
+        out('>> ({})'.format(key), flush=True)
 
 
 # ---- audit ----------------------------------------------------------------------------
@@ -482,6 +582,7 @@ class Audit(object):
         self.last_saved = -1e9
         self.log = open(self.out_dir / 'frames.jsonl', 'a', encoding='utf-8')
         self.deliveries = []
+        self.prompter = Prompter()
 
     def frame(self, t, bgr, hands, status, palm, moved, plan=None):
         elapsed = t - self.start
@@ -491,6 +592,11 @@ class Audit(object):
             entry['palm_j1'] = [round(v, 1) for v in from_j1(palm)]
         if moved is not None:
             entry['moved_mm'] = round(moved, 1)
+        hint = self.prompter.update(t, status, palm)
+        if hint is not None:
+            entry['hint'] = hint
+            if not self.quiet:
+                say_hint(hint)
         self.log.write(json.dumps(entry) + '\n')
         if t - self.last_saved < self.every_s and status != 'go':
             return
@@ -582,7 +688,8 @@ def parse_args(argv=None):
     parser.add_argument('--grip', type=int, default=LOAD_GRIP_CMD,
                         help='Gripper command to close on a loaded sweet.')
     parser.add_argument('--clearance', type=float, default=RELEASE_CLEARANCE_MM,
-                        help='Sweet above the palm when the jaws open, mm (at least 30).')
+                        help='Sweet centre above the palm or cup rim when the jaws open, mm '
+                             '(at least {:.0f}).'.format(MIN_CLEARANCE_MM))
     parser.add_argument('--every', type=float, default=1.0, help='Print and save a picture this often.')
     parser.add_argument('--out', help='Audit folder (default datasets/handover_deliver/<time>).')
     parser.add_argument('--host', default='192.168.2.4')
@@ -594,8 +701,9 @@ def parse_args(argv=None):
         parser.error('--execute needs a sweet in the jaws: add --load or --pick')
     if (args.load or args.pick) and not args.execute:
         parser.error('--load and --pick move the arm: they need --execute')
-    if args.clearance < 30.0:
-        parser.error('--clearance below 30 mm is not allowed: the jaws could touch the hand')
+    if args.clearance < MIN_CLEARANCE_MM:
+        parser.error('--clearance below {:.0f} mm would press the sweet into the palm'.format(
+            MIN_CLEARANCE_MM))
     return args
 
 
