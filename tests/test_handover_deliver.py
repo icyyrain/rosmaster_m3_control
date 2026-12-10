@@ -391,8 +391,8 @@ class GripTests(unittest.TestCase):
         args = dl.parse_args(['--execute', '--pick'])
         self.assertEqual(args.squeeze, dl.PICK_SQUEEZE_MM)
         settings = dl.session_args(args, False)
-        self.assertEqual(settings.squeeze_mm, 3.0)
-        self.assertEqual(gripper_state.grip_command(26.0, settings.squeeze_mm), 162)
+        self.assertEqual(settings.squeeze_mm, 2.0)
+        self.assertEqual(gripper_state.grip_command(26.0, settings.squeeze_mm), 161)
         self.assertEqual(dl.session_args(dl.parse_args(['--execute', '--pick', '--squeeze', '4']),
                                          False).squeeze_mm, 4.0)
 

@@ -134,8 +134,9 @@ WAIT_TIMEOUT_S = 60.0
 # delivery but sweets came out flattened after repeated grips (2026-12-09).
 LOAD_GRIP_CMD = 160
 # How much narrower than the measured sweet the expert pick closes. The
-# picker's 5 mm (165 on a 26 mm sweet) squashed sweets; 3 mm gives 162 there.
-PICK_SQUEEZE_MM = 3.0
+# picker's 5 mm (165 on a 26 mm sweet) squashed sweets; 3 mm (162) held 11 of 11
+# but still dented them; 2 mm (161) held 3 of 3 with less denting (2026-12-10).
+PICK_SQUEEZE_MM = 2.0
 SQUEEZE_RANGE_MM = (1.0, 6.0)
 LOAD_S = 15.0                   # 10 s was too short to put the sweet in and step back
 # Between picked deliveries: time to put the next sweet down and take the hand
