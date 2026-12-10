@@ -40,6 +40,22 @@ Note: the factory /joy_ctrl node also publishes {topic}.
       Put the gamepad down so the two do not fight.""".format(topic=COMMAND_TOPIC)
 
 
+# Called as listener(pose, time_ms) after every command actually published, to
+# show where the arm was told to go (pc_client/handover/live.py). A listener
+# that fails is ignored: showing must never stop the arm.
+_send_listeners = []
+
+
+def add_send_listener(listener):
+    if listener not in _send_listeners:
+        _send_listeners.append(listener)
+
+
+def remove_send_listener(listener):
+    if listener in _send_listeners:
+        _send_listeners.remove(listener)
+
+
 def clamp_pose(pose):
     return [
         max(JOINT_MIN[index], min(JOINT_MAX[index], int(value)))
@@ -95,6 +111,11 @@ class ArmLink(object):
             time.sleep(wait)
         self.topic.publish(roslibpy.Message(payload))
         self.last_sent = time.time()
+        for listener in list(_send_listeners):
+            try:
+                listener([int(value) for value in pose], int(time_ms))
+            except Exception:
+                pass
         return True
 
     def close(self):

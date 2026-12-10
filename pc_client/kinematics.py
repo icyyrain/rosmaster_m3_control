@@ -134,6 +134,23 @@ def gripper_height_mm(commands):
     return float(gripper_mm(commands)[2]) - MODEL_MINUS_MEASURED_MM
 
 
+def chain_points_mm(commands):
+    """Where each joint and the gripper are, in base_link mm, for drawing the arm.
+
+    base, joint 1 (turntable), 2 (shoulder), 3 (elbow), 4 (wrist), 5 (wrist
+    turn), gripper origin. Like everything here: where it was told to be.
+    """
+    matrix = numpy.eye(4)
+    points = [matrix[:3, 3] * 1000.0]
+    names = CHAIN + ('arm5_Joint', 'Gripping_Joint')
+    for index, name in enumerate(names):
+        joint = JOINTS[name]
+        angle = math.radians(commands[index] - SERVO_ZERO_DEG) if index < 5 else 0.0
+        matrix = matrix @ _transform(joint, angle)
+        points.append(matrix[:3, 3] * 1000.0)
+    return points
+
+
 def descent_step(commands, joints=(1, 2), step=3, limits=(0, 180)):
     """The small joint change that lowers the gripper most.
 

@@ -716,6 +716,8 @@ python .\pc_client\safe_command.py --joints 90 90 90 90 90 90 --time-ms 200
     `deliver.py` 抓糖、等手心朝上的手、把糖放进手心；`start_demo.py`（根目录
     `start-demo.cmd`）一键启动：等小车（没起来就从电脑 SSH 拉起服务）、关相机保护、回 HOME、自检、开始递送。
     `car_power.py`（根目录 `shutdown-car.cmd`）安全关机、重启，或者原地修复小车的系统盘。
+    `live.py`、`live_hub.py`、`webui/` 观众屏幕：网页上显示提示、相机画面和机械臂关节角，
+    同样的数据也通过 WebSocket 推给别的界面（[docs/LIVE_API.md](docs/LIVE_API.md)）。
 - `docs/MEASUREMENTS.md`：相机与机械臂的实测数据、方法学陷阱和对强化学习的结论。
 - `docs/HANDOVER_DEMO.md`：递糖演示的约束、计划和素材采集方法。
 - `docs/REMOTE_SSH_SETUP.md`：可选的一次性配置，让另一台工作站用密钥 SSH 登录小车旁边的电脑；

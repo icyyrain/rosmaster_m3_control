@@ -55,6 +55,7 @@ import kinematics
 import pick_and_place as pick
 import table_plane
 from pc_client.handover import hand_detect
+from pc_client.handover import live
 from pc_client.red_rl import collect
 
 REPO = Path(__file__).resolve().parents[2]
@@ -518,6 +519,7 @@ def load_sweet(session, grip_cmd=LOAD_GRIP_CMD, seconds=LOAD_S, sleep=time.sleep
     """Open at HOME, give `seconds` to put the sweet between the jaws, close on it."""
     session.send(collect.holding_home_pose(gripper_state.OPEN_CMD), arm_control.HOMING_TIME_MS,
                  collect.full_wait(session, arm_control.HOMING_TIME_MS, 0.3))
+    live.feed().phase('loading')
     say('Jaws open: put the sweet between them and take your hand away. '
         'Closing in {:.0f} s.'.format(seconds))
     sleep(seconds)
@@ -625,6 +627,7 @@ class Audit(object):
         hint = self.prompter.update(t, status, palm)
         if hint is not None:
             entry['hint'] = hint
+            live.feed().hint(hint, HINTS[hint])
             if not self.quiet:
                 say_hint(hint)
         self.log.write(json.dumps(entry) + '\n')
@@ -811,6 +814,7 @@ def set_ldp(client, enable, make_service=None):
 def pause_for_next(seconds, sleep=time.sleep):
     """Ask for the next sweet and wait `seconds` for it to be put down."""
     say_hint('next_sweet')
+    live.feed().phase('next_sweet', countdown_until=time.time() + seconds)
     print('  next pick in {:.0f} s'.format(seconds), flush=True)
     sleep(seconds)
 
@@ -846,13 +850,18 @@ def deliver(args, session, detector, audit, holding_source, on_released=None, cl
     keep_going = getattr(args, 'keep_going', False)
     pause_s = getattr(args, 'pause', 0.0) or 0.0
     records = []
+    screen = live.feed()
     for number in range(1, args.count + 1):
         if number > 1 and pause_s > 0:
             pause_for_next(pause_s, sleep)
         print('\n=== delivery {}/{} ==='.format(number, args.count))
+        delivered = sum(1 for r in records if r.get('outcome') == 'released')
+        screen.round(number, args.count, delivered)
+        screen.phase('picking' if getattr(args, 'pick', False) else 'loading')
         record = dict(number=number, started=datetime.now().isoformat(timespec='seconds'))
         records.append(record)
         if not holding_source(number):
+            screen.phase('missed')
             record['outcome'] = 'no_sweet'
             audit.delivery(record)
             if keep_going:
@@ -869,6 +878,7 @@ def deliver(args, session, detector, audit, holding_source, on_released=None, cl
             return solve_release(palm, grip, start_pose, clearance_mm=args.clearance)
 
         t0 = clock()
+        screen.phase('watching')
         if args.target is not None:
             palm = args.target
             plan = solve(palm)
@@ -882,6 +892,7 @@ def deliver(args, session, detector, audit, holding_source, on_released=None, cl
             record['palm_j1'] = [round(v, 1) for v in from_j1(palm)]
         if plan is None:
             print('No delivery: {}'.format(status))
+            screen.phase('no_palm')
             record['outcome'] = 'not_delivered'
             audit.delivery(record)
             if keep_going:
@@ -889,9 +900,12 @@ def deliver(args, session, detector, audit, holding_source, on_released=None, cl
             break
         record['plan'] = plan
         print(describe_plan(plan))
+        screen.phase('delivering')
         record['times'] = hand_over(session, plan, detector, audit,
                                     'release_{}.jpg'.format(number), clock)
         record['outcome'] = 'released'
+        screen.phase('released')
+        screen.round(number, args.count, delivered + 1)
         if on_released is not None:
             on_released()
         print('Released: arrived {arrived_s} s, opened {released_s} s, HOME {home_s} s '
@@ -915,6 +929,7 @@ def main(argv=None):
         if not arm_control.confirm_execute():
             print('Cancelled.')
             return 0
+    screen = live.install(live.from_env())      # start_demo's screen, if it has one
     environment = None
     if args.pick:
         from pc_client.red_rl import env as red_env
@@ -925,6 +940,7 @@ def main(argv=None):
     else:
         session = pick.Session(session_args(args, args.execute))
     closer = environment if environment is not None else session
+    live.attach_streams(session.streams, screen)
     if not args.keep_ldp:
         if set_ldp(session.client, False):
             print("Camera laser distance protection: off (a near hand no longer blanks the depth).")
@@ -978,6 +994,8 @@ def main(argv=None):
             if detector is not None:
                 detector.close()
             closer.close()
+            screen.phase('group_done')
+            live.uninstall()
     done = sum(1 for r in records if r.get('outcome') in ('released', 'dry_run'))
     if args.execute:
         print('\n{} of {} delivered.'.format(done, args.count))

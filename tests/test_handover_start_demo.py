@@ -168,7 +168,7 @@ class DeliveryTests(unittest.TestCase):
         ready = mock.Mock(return_value=True)
         with mock.patch.object(sd, 'get_ready', ready), \
                 mock.patch.object(sd, 'port_open', return_value=True):
-            code = quietly(sd.main, ['--count', '3'], ask=lambda prompt: next(keys), run=run)
+            code = quietly(sd.main, ['--count', '3', '--no-ui'], ask=lambda prompt: next(keys), run=run)
         self.assertEqual(code, 0)
         self.assertEqual(commands, ['3', '3', '7'])
         self.assertEqual(ready.call_count, 1)
@@ -177,7 +177,7 @@ class DeliveryTests(unittest.TestCase):
         ready = mock.Mock(side_effect=[True, False])
         with mock.patch.object(sd, 'get_ready', ready), \
                 mock.patch.object(sd, 'port_open', return_value=False):
-            code = quietly(sd.main, [], ask=lambda prompt: '', run=lambda command: 0)
+            code = quietly(sd.main, ['--no-ui'], ask=lambda prompt: '', run=lambda command: 0)
         self.assertEqual(code, 1)
         self.assertEqual(ready.call_count, 2)
 

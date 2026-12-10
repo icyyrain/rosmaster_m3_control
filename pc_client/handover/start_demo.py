@@ -28,9 +28,14 @@ In order:
 6. When the rounds are over (or Ctrl+C stopped them): Enter runs another group
    at once, without steps 1-4 (only if rosbridge has gone does it get ready
    again); a number runs that many rounds instead; q finishes.
+
+Throughout, a screen for the audience is served at http://localhost:8765/
+(live_hub.py): the hint, the round, the arm's estimated joint angles and the
+camera. Other UIs can take the same data from its sockets (docs/LIVE_API.md).
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -43,6 +48,7 @@ import pick_and_place as pick
 from pc_client.handover import deliver as dl
 from pc_client.handover.car_link import connect_ssh, port_open, wait_for
 from pc_client.handover import hand_detect
+from pc_client.handover import live
 from pc_client.red_rl import collect
 
 REPO = Path(__file__).resolve().parents[2]
@@ -68,6 +74,8 @@ DEPTH_SAMPLES = 5
 DEFAULT_COUNT = 10
 MAX_COUNT = 20
 LDP_STATUS_SERVICE = '/high_camera/get_ldp_status'
+CHECK_NAMES_ZH = {'colour frames': '彩色画面', 'depth': '深度', 'table at HOME': '桌面距离',
+                  'laser protection': '激光保护', 'hand model': '手部模型', 'red sweet': '红糖'}
 
 OK, WARN, FAIL = 'ok', 'warn', 'FAIL'
 
@@ -302,6 +310,12 @@ def parse_args(argv=None):
     parser.add_argument('--host', default='192.168.2.4')
     parser.add_argument('--port', type=int, default=ROSBRIDGE_PORT)
     parser.add_argument('--user', default=CAR_USER, help='SSH user on the car, for the fallback.')
+    parser.add_argument('--ui-port', type=int, default=live.DEFAULT_HTTP_PORT,
+                        help='Port of the audience screen (the demo programs use the next one).')
+    parser.add_argument('--ui-host', default='127.0.0.1',
+                        help='0.0.0.0 lets other machines open the screen and its sockets '
+                             '(the camera shows the audience\'s hands).')
+    parser.add_argument('--no-ui', action='store_true', help='No audience screen.')
     args = parser.parse_args(argv)
     if not 1 <= args.count <= MAX_COUNT:
         parser.error('--count must be 1-{}'.format(MAX_COUNT))
@@ -314,6 +328,8 @@ def parse_args(argv=None):
 
 def get_ready(args):
     """Steps 1-4. True if the self-check passed and the arm is at HOME."""
+    screen = live.feed()
+    screen.phase('starting')
     print('1/4 Waiting for the car at {}:{} (it starts its services about a minute after '
           'power-on)...'.format(args.host, args.port))
     bridge_up = lambda: port_open(args.host, args.port)     # noqa: E731
@@ -324,10 +340,13 @@ def get_ready(args):
             print('Still no rosbridge. Check the car is on, the cable is in and this PC is in '
                   'car mode (car-mode.cmd); on the car, /tmp/rosmaster_autostart.log and '
                   '/tmp/rosmaster_rosbridge.log.')
+            screen.phase('failed', message='no rosbridge')
             return False
     session = pick.Session(dl.session_args(dl.parse_args(['--host', args.host,
                                                           '--port', str(args.port)]), False))
     try:
+        screen.phase('camera')
+        live.attach_streams(session.streams, screen)
         camera_up = lambda: camera_ready(session.streams)    # noqa: E731
         if not wait_for(camera_up, CAMERA_WAIT_S, 'camera frames'):
             print('No colour and depth frames after {:.0f} s.'.format(CAMERA_WAIT_S))
@@ -335,6 +354,7 @@ def get_ready(args):
                     and wait_for(camera_up, AFTER_SSH_WAIT_S, 'camera frames')):
                 print('Still no camera frames. On the car: /tmp/rosmaster_camera.log; if the '
                       'camera process runs but sends nothing, power the car off and on.')
+                screen.phase('failed', message='no camera frames')
                 return False
         print('2/4 Camera laser distance protection...')
         print('  {}'.format('switched off' if dl.set_ldp(session.client, False)
@@ -345,35 +365,62 @@ def get_ready(args):
                              ', then picks a red sweet, waits for a palm-up hand and drops '
                              'the sweet into it, {} rounds'.format(args.count)))
         print('Someone must watch. Clear the arm\'s swept area.')
+        screen.phase('confirm')
         if not arm_control.confirm_execute():
             print('Cancelled; nothing moved.')
+            screen.phase('failed', message='cancelled')
             return False
+        screen.phase('homing')
         send_home(session)
         print('4/4 Checking at HOME (nothing moves)...')
-        return report(assess(measure(session, numpy.random.default_rng(7))))
+        screen.phase('checking')
+        rows = assess(measure(session, numpy.random.default_rng(7)))
+        screen.checks([(CHECK_NAMES_ZH.get(name, name), level, detail)
+                       for name, level, detail in rows])
+        ready = report(rows)
+        screen.phase('ready' if ready else 'failed')
+        return ready
     finally:
         session.close()
 
 
+def start_screen(args, out=print):
+    """Serve the audience screen from this process; this process and deliver send to it."""
+    from pc_client.handover import live_hub
+    _, ingest_port = live_hub.ensure_hub(args.ui_host, args.ui_port, out=out)
+    if ingest_port is None:
+        return
+    live.install(live.LiveFeed(ingest_port))
+    os.environ[live.ENV_PORT] = str(ingest_port)     # deliver, started below, sends there too
+
+
 def main(argv=None, ask=input, run=run_deliveries):
     args = parse_args(argv)
-    if not get_ready(args):
-        return 1
-    if args.check_only:
-        print('\n--check-only: not delivering. To start: python -m pc_client.handover.start_demo')
-        return 0
-    while True:
-        print('\nStarting the hand-over: {} rounds, 20 s between rounds for the next sweet. '
-              'Ctrl+C stops it.\n'.format(args.count))
-        code = run(deliver_command(args))
-        count = ask_again(args.count, ask=ask)
-        if count is None:
-            return code
-        args.count = count
-        if not port_open(args.host, args.port):
-            print('rosbridge has gone: getting ready again.')
-            if not get_ready(args):
-                return 1
+    if not args.no_ui:
+        start_screen(args)
+    screen = live.feed()
+    try:
+        if not get_ready(args):
+            return 1
+        if args.check_only:
+            print('\n--check-only: not delivering. To start: python -m pc_client.handover.start_demo')
+            return 0
+        while True:
+            print('\nStarting the hand-over: {} rounds, 20 s between rounds for the next sweet. '
+                  'Ctrl+C stops it.\n'.format(args.count))
+            code = run(deliver_command(args))
+            screen.phase('between_groups')
+            count = ask_again(args.count, ask=ask)
+            if count is None:
+                screen.phase('finished')
+                return code
+            args.count = count
+            if not port_open(args.host, args.port):
+                print('rosbridge has gone: getting ready again.')
+                if not get_ready(args):
+                    return 1
+    finally:
+        live.uninstall()
 
 
 if __name__ == '__main__':

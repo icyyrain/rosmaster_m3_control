@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机械臂递糖演示</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #181d24; --line: #2a313b; --text: #eef2f6; --muted: #8b96a5;
+    --accent: #ffb547; --ok: #4cc38a; --warn: #f2c94c; --bad: #ef5a5a; --arm: #6cb4ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif; }
+  body { display: grid; grid-template-rows: auto 1fr auto; height: 100vh; overflow: hidden; }
+  header { padding: 1.6vh 2.2vw 1.2vh; border-bottom: 1px solid var(--line); }
+  #headline { font-size: clamp(32px, 5.2vw, 120px); font-weight: 700; color: var(--accent);
+    line-height: 1.15; min-height: 1.15em; letter-spacing: 0.04em; }
+  #sub { display: flex; gap: 2vw; align-items: baseline; margin-top: 0.6vh;
+    font-size: clamp(16px, 1.6vw, 36px); color: var(--muted); }
+  #round { color: var(--text); }
+  #countdown { color: var(--accent); font-variant-numeric: tabular-nums; }
+  main { display: grid; grid-template-columns: 1.55fr 1fr; gap: 1.4vw; padding: 1.4vh 2.2vw; min-height: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-height: 0; }
+  #videoCard { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  #video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #videoNote { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(15, 18, 22, 0.6); font-size: clamp(18px, 2vw, 40px); color: var(--muted); }
+  #armCard { display: grid; grid-template-rows: auto 1fr auto; padding: 1.2vh 1.2vw; gap: 1vh; }
+  .title { font-size: clamp(14px, 1.3vw, 28px); color: var(--muted); display: flex; justify-content: space-between; }
+  #views { display: grid; grid-template-columns: 2.2fr 1fr; gap: 1vw; min-height: 0; }
+  svg { width: 100%; height: 100%; }
+  #joints { display: grid; grid-template-columns: auto 1fr auto auto; gap: 0.7vh 0.8vw; align-items: center;
+    font-size: clamp(13px, 1.25vw, 28px); font-variant-numeric: tabular-nums; }
+  .jname { color: var(--muted); white-space: nowrap; }
+  .bar { position: relative; height: 0.9em; background: #232a33; border-radius: 6px; }
+  .bar .fill { position: absolute; top: 0; bottom: 0; left: 0; background: var(--arm); border-radius: 6px; }
+  .bar .home { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--muted); }
+  .jval { text-align: right; min-width: 4.2em; }
+  .jdelta { text-align: right; min-width: 4.6em; color: var(--muted); font-size: 0.85em; }
+  footer { display: flex; gap: 2vw; padding: 0.8vh 2.2vw 1.2vh; font-size: clamp(11px, 0.95vw, 20px); color: var(--muted); }
+  .dot { display: inline-block; width: 0.7em; height: 0.7em; border-radius: 50%; background: var(--bad); margin-right: 0.4em; }
+  .dot.on { background: var(--ok); }
+  #checks span { margin-right: 1em; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .FAIL { color: var(--bad); }
+  #full { margin-left: auto; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <div id="headline">正在连接…</div>
+  <div id="sub"><span id="phase"></span><span id="round"></span><span id="countdown"></span></div>
+</header>
+<main>
+  <section class="card" id="videoCard">
+    <img id="video" alt="">
+    <div id="videoNote">等待相机画面</div>
+  </section>
+  <section class="card" id="armCard">
+    <div class="title"><span>机械臂状态</span><span id="moving"></span></div>
+    <div id="views">
+      <svg id="side" viewBox="0 0 600 480" aria-label="机械臂侧视图"></svg>
+      <svg id="top" viewBox="0 0 200 200" aria-label="底座朝向"></svg>
+    </div>
+    <div id="joints"></div>
+  </section>
+</main>
+<footer>
+  <span><span class="dot" id="statusDot"></span><span id="link">未连接</span></span>
+  <span id="fps"></span>
+  <span id="checks"></span>
+  <span>关节角为估算值：机械臂没有位置反馈，按发出的指令和移动时间推算（HOME 为起点）</span>
+  <span id="full" title="全屏 (F)">⛶ 全屏</span>
+</footer>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+let state = null, clockOffset = 0, frameUrl = null;
+
+function socket(path, onMessage, onState) {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const open = () => {
+    const ws = new WebSocket(scheme + "://" + location.host + path);
+    ws.binaryType = "blob";
+    ws.onopen = () => onState(true);
+    ws.onmessage = (e) => onMessage(e.data);
+    ws.onclose = () => { onState(false); setTimeout(open, 1500); };
+  };
+  open();
+}
+
+function el(tag, attrs, parent) {
+  const node = document.createElementNS(NS, tag);
+  for (const k in attrs) node.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function fmt(v, digits) { return v === null || v === undefined ? "—" : v.toFixed(digits); }
+
+function drawSide(arm) {
+  const svg = $("side"); svg.textContent = "";
+  const R0 = -140, R1 = 420, Z0 = -20, Z1 = 580, W = 600, H = 480, s = Math.min(W / (R1 - R0), H / (Z1 - Z0));
+  const X = (r) => (r - R0) * s, Y = (z) => H - (z - Z0) * s;
+  el("line", {x1: 0, y1: Y(0), x2: W, y2: Y(0), stroke: "#2a313b", "stroke-width": 3}, svg);
+  el("rect", {x: X(-130), y: Y(170), width: 260 * s, height: 170 * s, rx: 10, fill: "#232a33"}, svg);
+  if (!arm || !arm.side_mm) {
+    el("text", {x: W / 2, y: H / 2, fill: "#8b96a5", "font-size": 26, "text-anchor": "middle"}, svg)
+      .textContent = "回到 HOME 后开始估算";
+    return;
+  }
+  const pts = arm.side_mm.slice(1);   // from the turntable up
+  el("polyline", {points: pts.map(p => X(p[0]) + "," + Y(p[1])).join(" "), fill: "none",
+    stroke: "#6cb4ff", "stroke-width": 14, "stroke-linecap": "round", "stroke-linejoin": "round"}, svg);
+  pts.forEach((p, i) => el("circle", {cx: X(p[0]), cy: Y(p[1]), r: i === pts.length - 1 ? 10 : 8,
+    fill: i === pts.length - 1 ? "#ffb547" : "#0f1216", stroke: "#eef2f6", "stroke-width": 3}, svg));
+  const tip = pts[pts.length - 1], open = arm.gripper_open === null ? 0.5 : arm.gripper_open;
+  const spread = 6 + 18 * open;
+  el("line", {x1: X(tip[0]) - spread, y1: Y(tip[1]) + 6, x2: X(tip[0]) - spread * 0.6, y2: Y(tip[1]) + 34,
+    stroke: "#ffb547", "stroke-width": 6, "stroke-linecap": "round"}, svg);
+  el("line", {x1: X(tip[0]) + spread, y1: Y(tip[1]) + 6, x2: X(tip[0]) + spread * 0.6, y2: Y(tip[1]) + 34,
+    stroke: "#ffb547", "stroke-width": 6, "stroke-linecap": "round"}, svg);
+}
+
+function drawTop(arm) {
+  const svg = $("top"); svg.textContent = "";
+  el("circle", {cx: 100, cy: 100, r: 78, fill: "#232a33", stroke: "#2a313b", "stroke-width": 3}, svg);
+  el("text", {x: 100, y: 16, fill: "#8b96a5", "font-size": 15, "text-anchor": "middle"}, svg).textContent = "前";
+  el("text", {x: 100, y: 196, fill: "#8b96a5", "font-size": 15, "text-anchor": "middle"}, svg).textContent = "底座朝向";
+  if (!arm || arm.yaw_deg === null) return;
+  const a = arm.yaw_deg * Math.PI / 180;
+  el("line", {x1: 100, y1: 100, x2: 100 - Math.sin(a) * 70, y2: 100 - Math.cos(a) * 70,
+    stroke: "#6cb4ff", "stroke-width": 10, "stroke-linecap": "round"}, svg);
+  el("circle", {cx: 100, cy: 100, r: 9, fill: "#eef2f6"}, svg);
+}
+
+function drawJoints(arm) {
+  const box = $("joints"); box.textContent = "";
+  const names = (arm && arm.names) || ["底座旋转", "大臂", "小臂", "腕部俯仰", "腕部旋转", "夹爪"];
+  names.forEach((name, i) => {
+    const v = arm && arm.joints_deg ? arm.joints_deg[i] : null;
+    const d = arm && arm.from_home_deg ? arm.from_home_deg[i] : null;
+    const home = arm ? arm.home_deg[i] : 90;
+    const add = (cls, text) => { const n = document.createElement("div"); n.className = cls;
+      if (text !== undefined) n.textContent = text; box.appendChild(n); return n; };
+    add("jname", name);
+    const bar = add("bar");
+    const fill = document.createElement("div"); fill.className = "fill";
+    fill.style.width = (v === null ? 0 : Math.max(0, Math.min(180, v)) / 180 * 100) + "%";
+    const mark = document.createElement("div"); mark.className = "home"; mark.style.left = (home / 180 * 100) + "%";
+    bar.appendChild(fill); bar.appendChild(mark);
+    add("jval", v === null ? "—" : fmt(v, 0) + "°");
+    let delta = d === null ? "" : (d >= 0 ? "+" : "") + fmt(d, 0) + "°";
+    if (i === 5 && arm && arm.gripper_open !== null) delta = "张开 " + Math.round(arm.gripper_open * 100) + "%";
+    add("jdelta", delta);
+  });
+}
+
+function render() {
+  if (!state) return;
+  $("headline").textContent = state.headline || "";
+  const phaseText = state.phase ? state.phase.text : "";
+  $("phase").textContent = phaseText === state.headline ? "" : phaseText;
+  const r = state.round;
+  $("round").textContent = r ? "第 " + r.number + " / " + r.count + " 轮 · 已送出 " + r.delivered + " 颗" : "";
+  const arm = state.arm;
+  $("moving").textContent = !arm || !arm.known ? "位置未知" : (arm.moving ? "运动中" : "静止");
+  drawSide(arm); drawTop(arm); drawJoints(arm);
+  $("fps").textContent = state.video.live ? "画面 " + state.video.fps + " 帧/秒" : "画面暂停";
+  $("videoNote").style.display = state.video.live ? "none" : "flex";
+  $("videoNote").textContent = state.video.frames ? "画面暂停" : "等待相机画面";
+  const checks = state.checks || [];
+  $("checks").innerHTML = "";
+  checks.forEach(c => { const s = document.createElement("span"); s.className = c.level;
+    s.textContent = c.name + (c.level === "ok" ? " ✓" : c.level === "warn" ? " !" : " ✗"); $("checks").appendChild(s); });
+  tickCountdown();
+}
+
+function tickCountdown() {
+  const until = state && state.countdown_until;
+  if (!until) { $("countdown").textContent = ""; return; }
+  const left = Math.ceil(until - (Date.now() / 1000 + clockOffset));
+  $("countdown").textContent = left > 0 ? left + " 秒后开始" : "";
+}
+setInterval(tickCountdown, 250);
+
+socket("/ws/status", (data) => {
+  state = JSON.parse(data);
+  clockOffset = state.time - Date.now() / 1000;
+  render();
+}, (up) => {
+  $("statusDot").className = up ? "dot on" : "dot";
+  $("link").textContent = up ? "已连接" : "未连接：演示程序没在运行，或刚退出";
+  if (!up) { $("headline").textContent = "等待演示程序…"; $("phase").textContent = ""; }
+});
+
+socket("/ws/video", (blob) => {
+  const previous = frameUrl;
+  frameUrl = URL.createObjectURL(blob);
+  $("video").src = frameUrl;
+  if (previous) URL.revokeObjectURL(previous);
+}, () => {});
+
+function toggleFull() {
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();
+}
+document.addEventListener("keydown", (e) => { if (e.key === "f" || e.key === "F") toggleFull(); });
+$("full").addEventListener("click", toggleFull);
+drawSide(null); drawTop(null); drawJoints(null);
+</script>
+</body>
+</html>

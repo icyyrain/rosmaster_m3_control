@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy
 
 from pc_client.handover import deliver as dl
+from pc_client.handover import live
 
 import arm_control
 import gripper_state
@@ -548,6 +549,29 @@ class DeliverTests(unittest.TestCase):
         self.assertEqual([r['outcome'] for r in records], ['released'] * 2)
         self.assertEqual(slept, [5.0])
         self.assertEqual(len(session.sent), 6)
+
+    def test_the_screen_follows_each_round(self):
+        class Screen(live.NullFeed):
+            def __init__(self):
+                self.said = []
+
+            def phase(self, key, text=None, hint=None, **extra):
+                self.said.append(key if 'countdown_until' not in extra else key + '+countdown')
+
+            def round(self, number, count, delivered):
+                self.said.append('round {}/{} ({})'.format(number, count, delivered))
+        screen = live.install(Screen())
+        try:
+            sources = iter([False, True])
+            quietly(dl.deliver, self.args(count=2, pause=5.0, keep_going=True, pick=True),
+                    StubSession(), None, StubAudit(), lambda number: next(sources),
+                    sleep=lambda s: None)
+        finally:
+            live.install(live.NullFeed())
+        self.assertEqual(screen.said, [
+            'round 1/2 (0)', 'picking', 'missed',
+            'next_sweet+countdown', 'round 2/2 (0)', 'picking', 'watching', 'delivering',
+            'released', 'round 2/2 (1)'])
 
     def test_keep_going_also_passes_a_palm_that_never_came(self):
         session, audit = StubSession(), StubAudit()
