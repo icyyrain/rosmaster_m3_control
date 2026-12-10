@@ -25,6 +25,9 @@ In order:
 5. If nothing failed, run `deliver --execute --pick --keep-going` for --count
    rounds in a new process, answering its MOVE prompt with the one typed here.
    roslibpy cannot connect a second time in one process, hence the new process.
+6. When the rounds are over (or Ctrl+C stopped them): Enter runs another group
+   at once, without steps 1-4 (only if rosbridge has gone does it get ready
+   again); a number runs that many rounds instead; q finishes.
 """
 
 import argparse
@@ -63,6 +66,7 @@ DEPTH_VALID_OK = 0.6
 DEPTH_VALID_FAIL = 0.3
 DEPTH_SAMPLES = 5
 DEFAULT_COUNT = 10
+MAX_COUNT = 20
 LDP_STATUS_SERVICE = '/high_camera/get_ldp_status'
 
 OK, WARN, FAIL = 'ok', 'warn', 'FAIL'
@@ -263,6 +267,24 @@ def run_deliveries(command, popen=subprocess.Popen):
             print('\nStopping: waiting for the hand-over to put the arm away...')
 
 
+def ask_again(count, ask=input, out=print):
+    """Rounds for one more group: `count` on Enter, a number as typed, None to finish."""
+    prompt = ('\nAnother {} rounds: press Enter (the arm moves at once; someone must watch). '
+              'Another number of rounds: type it. Finish: q. '.format(count))
+    while True:
+        try:
+            answer = ask(prompt).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if answer == '':
+            return count
+        if answer in ('q', 'quit', 'exit'):
+            return None
+        if answer.isdigit() and 1 <= int(answer) <= MAX_COUNT:
+            return int(answer)
+        out('  Press Enter, type a number from 1 to {}, or q.'.format(MAX_COUNT))
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -281,8 +303,8 @@ def parse_args(argv=None):
     parser.add_argument('--port', type=int, default=ROSBRIDGE_PORT)
     parser.add_argument('--user', default=CAR_USER, help='SSH user on the car, for the fallback.')
     args = parser.parse_args(argv)
-    if not 1 <= args.count <= 20:
-        parser.error('--count must be 1-20')
+    if not 1 <= args.count <= MAX_COUNT:
+        parser.error('--count must be 1-{}'.format(MAX_COUNT))
     if args.squeeze is not None and not dl.SQUEEZE_RANGE_MM[0] <= args.squeeze <= dl.SQUEEZE_RANGE_MM[1]:
         parser.error('--squeeze must be {:.0f}-{:.0f} mm'.format(*dl.SQUEEZE_RANGE_MM))
     if args.wait < 0:
@@ -333,16 +355,25 @@ def get_ready(args):
         session.close()
 
 
-def main(argv=None):
+def main(argv=None, ask=input, run=run_deliveries):
     args = parse_args(argv)
     if not get_ready(args):
         return 1
     if args.check_only:
         print('\n--check-only: not delivering. To start: python -m pc_client.handover.start_demo')
         return 0
-    print('\nStarting the hand-over: {} rounds, 20 s between rounds for the next sweet. '
-          'Ctrl+C stops it.\n'.format(args.count))
-    return run_deliveries(deliver_command(args))
+    while True:
+        print('\nStarting the hand-over: {} rounds, 20 s between rounds for the next sweet. '
+              'Ctrl+C stops it.\n'.format(args.count))
+        code = run(deliver_command(args))
+        count = ask_again(args.count, ask=ask)
+        if count is None:
+            return code
+        args.count = count
+        if not port_open(args.host, args.port):
+            print('rosbridge has gone: getting ready again.')
+            if not get_ready(args):
+                return 1
 
 
 if __name__ == '__main__':

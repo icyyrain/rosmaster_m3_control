@@ -140,6 +140,47 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(typed, ['MOVE\n', '<closed>'])
         self.assertEqual(Child.waits, 2)
 
+    def test_enter_runs_another_group_a_number_sets_it_q_finishes(self):
+        def answers(*typed):
+            keys = list(typed)
+
+            def ask(prompt):
+                if not keys:
+                    raise EOFError
+                key = keys.pop(0)
+                if isinstance(key, BaseException):
+                    raise key
+                return key
+            return ask
+        self.assertEqual(quietly(sd.ask_again, 10, ask=answers('')), 10)
+        self.assertEqual(quietly(sd.ask_again, 10, ask=answers(' 5 ')), 5)
+        self.assertEqual(quietly(sd.ask_again, 10, ask=answers('0', '21', 'x', 'Q')), None)
+        self.assertEqual(quietly(sd.ask_again, 10, ask=answers(KeyboardInterrupt())), None)
+        self.assertEqual(quietly(sd.ask_again, 10, ask=answers()), None)
+
+    def test_groups_repeat_without_getting_ready_again(self):
+        commands = []
+
+        def run(command):
+            commands.append(command[command.index('--count') + 1])
+            return 0
+        keys = iter(['', '7', 'q'])
+        ready = mock.Mock(return_value=True)
+        with mock.patch.object(sd, 'get_ready', ready), \
+                mock.patch.object(sd, 'port_open', return_value=True):
+            code = quietly(sd.main, ['--count', '3'], ask=lambda prompt: next(keys), run=run)
+        self.assertEqual(code, 0)
+        self.assertEqual(commands, ['3', '3', '7'])
+        self.assertEqual(ready.call_count, 1)
+
+    def test_gets_ready_again_only_if_rosbridge_has_gone(self):
+        ready = mock.Mock(side_effect=[True, False])
+        with mock.patch.object(sd, 'get_ready', ready), \
+                mock.patch.object(sd, 'port_open', return_value=False):
+            code = quietly(sd.main, [], ask=lambda prompt: '', run=lambda command: 0)
+        self.assertEqual(code, 1)
+        self.assertEqual(ready.call_count, 2)
+
 
 class FakeParamiko(object):
     """Just enough of paramiko for connect_ssh: keys refused, the password accepted."""
