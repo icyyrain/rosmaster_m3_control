@@ -40,6 +40,35 @@ class ExpertPickTests(unittest.TestCase):
             if result['steps'] < red_env.MAX_STEPS:     # the last step may close off-centre
                 self.assertLessEqual(result['align_px'], red_env.GRASP_REGION_PX)
 
+    def test_a_tighter_tolerance_closes_nearer_the_aim(self):
+        def errors(align):      # the fake is steadier than the arm, so 6 px, not 15
+            environment = red_env.FakeRedSweetEnv(seed=0)
+            environment.GRASP_ALIGN_PX = align
+            results = [quietly(expert_pick.run_pick, environment) for _ in range(10)]
+            self.assertGreaterEqual(sum(r['reward'] for r in results), 9)
+            return [r['align_px'] for r in results if r['closed']]
+        usual, tight = errors(25.0), errors(6.0)
+        self.assertGreater(sum(usual) / len(usual), sum(tight) / len(tight))
+        self.assertLessEqual(max(tight), 25.0)
+
+    def test_tries_a_few_times_for_the_tighter_tolerance_then_closes(self):
+        def seen(px, height=1.0):
+            return red_env.encode((707.0, 680.0 - px, 3000.0), height, [90, 18, 62, 24], 5)
+
+        def closes(policy, observation):
+            return bool(policy(observation)[3] > red_env.CLOSE_THRESHOLD)
+        environment = mock.Mock(GRASP_AIM_IN_MM=0.0, GRASP_ALIGN_PX=15.0)
+        policy = expert_pick.expert_policy(environment)
+        self.assertFalse(closes(policy, seen(20.0, height=9.0)))    # too high: not a try
+        self.assertEqual([closes(policy, seen(20.0)) for _ in range(4)],
+                         [False] * expert_pick.ALIGN_TRIES + [True])
+        self.assertFalse(closes(policy, seen(30.0)))                # still not past the usual 25
+        policy = expert_pick.expert_policy(environment)
+        self.assertTrue(closes(policy, seen(12.0)))
+        self.assertGreater(policy(seen(20.0))[0], 0.0)              # meanwhile it reaches further out
+        for loose in (mock.Mock(GRASP_AIM_IN_MM=0.0), red_env.FakeRedSweetEnv()):
+            self.assertTrue(closes(expert_pick.expert_policy(loose), seen(20.0)))
+
     def test_reset_asks_for_no_offset_and_no_relocation(self):
         environment = mock.Mock()
         environment.GRASP_AIM_IN_MM = 0.0

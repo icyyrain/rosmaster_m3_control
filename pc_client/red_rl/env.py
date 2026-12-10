@@ -288,6 +288,9 @@ class RedSweetApproachEnv(gym.Env):
     # beyond its centre, away from the car (seen on many picks, 2026-12-09).
     # expert_pick aims that much further in; observations are unchanged.
     GRASP_AIM_IN_MM = 5.0
+    # expert_pick closes with the sweet this close to that aim; the hand-over
+    # sets a tighter one on its own environment.
+    GRASP_ALIGN_PX = GRASP_REGION_PX
 
     def __init__(self, session=None, args=None, audit_root='datasets/red_sweet_rl',
                  seed=None):

@@ -107,8 +107,26 @@ class OptionTests(unittest.TestCase):
         return dl.session_args(dl.parse_args(['--execute', '--pick'] + list(argv)), True)
 
     def test_the_hand_over_comes_down_quickly_unless_told_not_to(self):
-        self.assertIs(self.settings().quick_descent, True)
-        self.assertIs(self.settings('--slow-descent').quick_descent, False)
+        self.assertEqual(len(pick.descent_fractions(self.settings())), 5)
+
+    def test_the_legacy_pick_is_the_one_training_uses(self):
+        from pc_client.red_rl import env as red_env
+        legacy, training = self.settings('--legacy-pick'), red_env.teacher_args()
+        self.assertEqual(len(pick.descent_fractions(legacy)), 10)
+        self.assertEqual(pick.descent_timing(legacy, (9, 9, 9, 9)), (900, 1.6))
+        self.assertEqual(red_env.height_bias(legacy, -1.8), -1.8)
+        training.squeeze_mm = legacy.squeeze_mm          # the hand-over's own
+        self.assertEqual(vars(legacy), vars(training))
+
+    def test_only_the_new_pick_asks_for_a_closer_alignment(self):
+        from pc_client.red_rl import env as red_env
+        from pc_client.red_rl import expert as expert_module
+        self.assertEqual(red_env.RedSweetApproachEnv.GRASP_ALIGN_PX, 25.0)
+        self.assertEqual(expert_module.ALIGN_PX, 25.0)
+        for argv, expected in ((), 15.0), (('--legacy-pick',), 25.0):
+            environment = SimpleNamespace(GRASP_ALIGN_PX=25.0)
+            dl.tune_pick(environment, dl.parse_args(['--execute', '--pick'] + list(argv)))
+            self.assertEqual(environment.GRASP_ALIGN_PX, expected)
 
     def test_training_and_evaluation_keep_the_old_descent(self):
         from pc_client.red_rl import env as red_env
@@ -117,9 +135,8 @@ class OptionTests(unittest.TestCase):
     def test_only_the_hand_over_fixes_the_height_calibration(self):
         from pc_client.red_rl import env as red_env
         with contextlib.redirect_stdout(io.StringIO()):
-            for argv in ((), ('--slow-descent',)):
-                for measured in (-6.0, -1.8, 9.1):
-                    self.assertEqual(red_env.height_bias(self.settings(*argv), measured), 7.3)
+            for measured in (-6.0, -1.8, 9.1):
+                self.assertEqual(red_env.height_bias(self.settings(), measured), 7.3)
             for measured in (-6.0, 9.1):
                 self.assertEqual(red_env.height_bias(red_env.teacher_args(), measured), measured)
                 self.assertEqual(red_env.height_bias(mock.Mock(), measured), measured)
@@ -131,8 +148,8 @@ class OptionTests(unittest.TestCase):
                 red_env.height_bias(self.settings(), measured)
 
     def test_start_demo_passes_it_on(self):
-        self.assertNotIn('--slow-descent', sd.deliver_command(sd.parse_args([])))
-        self.assertIn('--slow-descent', sd.deliver_command(sd.parse_args(['--slow-descent'])))
+        self.assertNotIn('--legacy-pick', sd.deliver_command(sd.parse_args([])))
+        self.assertIn('--legacy-pick', sd.deliver_command(sd.parse_args(['--legacy-pick'])))
 
 
 if __name__ == '__main__':

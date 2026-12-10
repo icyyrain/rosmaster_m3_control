@@ -42,11 +42,37 @@ from pc_client.red_rl import expert as expert_module
 from pc_client.red_rl.run_expert import MAX_MISSES
 
 PICK_OPTIONS = {'start_offset': False, 'relocate': False}
+# With a tighter GRASP_ALIGN_PX: low enough and inside the usual tolerance but not
+# yet the tighter one, this many more steps to get there before closing anyway.
+# Far out the arm's whole degrees are a few mm apart and it may never get closer.
+ALIGN_TRIES = 3
 
 
 def aim_of(environment):
     """How far in from the gripper pixel this environment's grasps are aimed, mm."""
     return float(getattr(environment, 'GRASP_AIM_IN_MM', 0.0))
+
+
+def expert_policy(environment):
+    """The step expert for one pick, with this environment's aim and close tolerance."""
+    aim = aim_of(environment)
+    align = getattr(environment, 'GRASP_ALIGN_PX', None)
+    if not isinstance(align, (int, float)):
+        align = expert_module.ALIGN_PX
+    tries = 0
+
+    def policy(observation):
+        nonlocal tries
+        action = expert_module.expert(observation, aim, align)
+        if action[3] <= red_env.CLOSE_THRESHOLD:
+            usual = expert_module.expert(observation, aim)
+            if usual[3] > red_env.CLOSE_THRESHOLD:
+                tries += 1
+                if tries > ALIGN_TRIES:
+                    return usual
+        return action
+
+    return policy
 
 
 def close_metrics(observation, aim_in_mm=0.0):
@@ -60,12 +86,12 @@ def close_metrics(observation, aim_in_mm=0.0):
 def run_pick(environment, policy=None, carry_home=False):
     """One episode without the start offset; returns a summary dict.
 
-    The default policy is the expert aimed GRASP_AIM_IN_MM in from the gripper pixel.
+    The default policy is the expert aimed GRASP_AIM_IN_MM in from the gripper pixel,
+    closing within GRASP_ALIGN_PX of that aim.
     """
     aim = aim_of(environment)
     if policy is None:
-        def policy(observation):
-            return expert_module.expert(observation, aim_in_mm=aim)
+        policy = expert_policy(environment)
     options = dict(PICK_OPTIONS)
     if carry_home:
         options['carry_home'] = True

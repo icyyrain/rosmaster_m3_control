@@ -56,7 +56,7 @@ def aim_shift_px(aim_in_mm):
     return aim_in_mm / MM_PER_PX
 
 
-def expert(observation, aim_in_mm=0.0):
+def expert(observation, aim_in_mm=0.0, align_px=ALIGN_PX):
     dx, dy, visible, height, step = read(observation)
     dy += aim_shift_px(aim_in_mm)
     limit = cartesian.MAX_STEP_MM
@@ -64,7 +64,7 @@ def expert(observation, aim_in_mm=0.0):
         return np.asarray([0.0, 0.0, LOST_CLIMB_MM / limit, -1.0], dtype=np.float32)
     error = math.hypot(dx, dy)
     last_step = step >= red_env.MAX_STEPS - 1
-    if height <= HEIGHT_READY_MM and (error <= ALIGN_PX or last_step):
+    if height <= HEIGHT_READY_MM and (error <= align_px or last_step):
         return np.asarray([0.0, 0.0, 0.0, 1.0], dtype=np.float32)
     radial = -dy * MM_PER_PX * HORIZONTAL_GAIN
     lateral = dx * MM_PER_PX * HORIZONTAL_GAIN

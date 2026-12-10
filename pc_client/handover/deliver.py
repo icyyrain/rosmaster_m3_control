@@ -147,6 +147,10 @@ PICK_SQUEEZE_MM = 2.0
 # move, -6 at rest), and the jaws close that much higher or lower; all four closes
 # with it below 0 missed (2026-12-10). Find it again on another table.
 PICK_HEIGHT_BIAS_MM = 7.3
+# Close with the sweet this close to the aim (training: 25). Its lower edge is cut
+# off by the picture, so 25 px here was about 6 mm on the table; that far back on
+# top of GRASP_AIM_IN_MM the jaws squeezed a sweet out forwards (2026-12-10).
+PICK_ALIGN_PX = 15.0
 SQUEEZE_RANGE_MM = (1.0, 6.0)
 LOAD_S = 15.0                   # 10 s was too short to put the sweet in and step back
 # Between picked deliveries: time to put the next sweet down and take the hand
@@ -715,9 +719,16 @@ def session_args(args, execute):
     from pc_client.red_rl import env as red_env
     settings = red_env.teacher_args(args.host, args.port, execute=execute)
     settings.squeeze_mm = getattr(args, 'squeeze', PICK_SQUEEZE_MM)
-    settings.quick_descent = not getattr(args, 'slow_descent', False)
-    settings.height_bias_mm = PICK_HEIGHT_BIAS_MM
+    if not getattr(args, 'legacy_pick', False):
+        settings.quick_descent = True
+        settings.height_bias_mm = PICK_HEIGHT_BIAS_MM
     return settings
+
+
+def tune_pick(environment, args):
+    """The hand-over's own settings on the pick environment."""
+    if not args.legacy_pick:
+        environment.GRASP_ALIGN_PX = PICK_ALIGN_PX
 
 
 def parse_args(argv=None):
@@ -749,8 +760,10 @@ def parse_args(argv=None):
     parser.add_argument('--keep-ldp', action='store_true',
                         help="Leave the depth camera's laser distance protection as it is "
                              '(by default it is switched off at start).')
-    parser.add_argument('--slow-descent', action='store_true',
-                        help='With --pick: come down to the sweet in 10 looks as before, not 5.')
+    parser.add_argument('--legacy-pick', action='store_true',
+                        help='With --pick: the original pick. Down to the sweet in 10 looks, not 5, '
+                             'the height calibration from the camera, not fixed, and a '
+                             'looser alignment before closing (25 px, not {:.0f}).'.format(PICK_ALIGN_PX))
     parser.add_argument('--squeeze', type=float, default=PICK_SQUEEZE_MM,
                         help='With --pick: close this much narrower than the sweet, mm ({:.0f}-{:.0f}).'.format(
                             *SQUEEZE_RANGE_MM))
@@ -949,6 +962,7 @@ def main(argv=None):
         from pc_client.red_rl import expert_pick
         environment = red_env.RedSweetApproachEnv(args=session_args(args, True),
                                                   audit_root=str(out_dir / 'picks'))
+        tune_pick(environment, args)
         session = environment.session
     else:
         session = pick.Session(session_args(args, args.execute))
