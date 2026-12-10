@@ -489,8 +489,9 @@ jetson 用户的 crontab 里加一条 `@reboot`，开机 20 秒后运行 `rosmas
 **已验证**（2026-12-10）：开机条目已装好，cron 服务在运行；服务已经在跑时，启动脚本会认出来、
 不重复启动；`--check-only` 在 officepc 上 6 项全部通过（深度 86%，相机离桌面 286 mm，保护
 已关，看到红糖，距离 272 mm）。两个脚本已确认真正写到了车的磁盘上（`filefrag` 显示已分配
-磁盘块，`dd iflag=direct` 绕过缓存读出的内容和仓库一致）。**还没验证**：小车断电重启后服务
-能不能自己起来；SSH 兜底在真机上的效果（要输密码）；完整的双击启动加递送流程。
+磁盘块，`dd iflag=direct` 绕过缓存读出的内容和仓库一致）。软重启（`car_power reboot`、修盘后
+的重启）后服务都自己起来了。**还没验证**：断电再上电以后服务能不能自己起来；SSH 兜底在真机上的
+效果（要输密码）；完整的双击启动加递送流程。
 
 **小车磁盘有损坏**（2026-12-10 只读检查）：系统盘 `/dev/nvme0n1p1`（ext4，93 GB，已用 95%）
 的块位图、inode 位图有错误，这次开机已经报了 11 次。每次 SSH 登录往 `/var/log/auth.log` 写
@@ -499,10 +500,83 @@ jetson 用户的 crontab 里加一条 `@reboot`，开机 20 秒后运行 `rosmas
 e2fsck，所以不会自己修好。开机自启丢了也只是服务不起来，有上面的 SSH 兜底，机械臂也不会
 动；真正的风险是损坏继续扩大，演示当天 ROS 或系统起不来。建议：
 
-- 先关机再断电（桌面菜单关机，或 `sudo shutdown -h now`），不要直接拔电。
-- 演示前备份，然后离线修一次：用 Ubuntu 启动盘启动，或者把 NVMe 接到别的 Linux 机器上，
-  运行 `e2fsck -fy /dev/nvme0n1p1`；修好以后再清理空间。
+- 先关机再断电：双击 `shutdown-car.cmd`，等它说可以断电（见下一节），不要直接拔电。
+- 演示前修一次（磁盘已备份）：`python -m pc_client.handover.car_power fsck`，不用拆盘，见
+  下一节；修好以后再清理空间。
 - 修好之前尽量少往车上写东西。
+
+**已修好**（2026-12-10，`car_power fsck` 第二次）：内核错误计数从 16 变为 0，开机不再提示
+"mounting fs with errors"，SSH 登录也不再增加计数。修复后的遗留情况见下一节的实测。
+
+## 关机、重启、修盘：`car_power.py`（2026-12-10）
+
+在小车旁边的电脑上运行。三个命令都要输入一次小车密码，因为通过 SSH 关机要用 sudo（远程
+会话里 `CanPowerOff` 是 `challenge`）。密码只在这次运行里用，不保存。
+
+| 命令 | 做什么 |
+| --- | --- |
+| `shutdown-car.cmd`（= `car_power shutdown`） | `sync` 后 `systemctl poweroff`。等 SSH 断开，再等小车连续 3 次不回 ping，然后多等 10 秒，才说 “可以断电” |
+| `car_power reboot` | 软重启。等 SSH 回来，再等 rosbridge 起来，顺便验证开机自启 |
+| `car_power fsck` | 原地修复系统盘，然后重启，见下 |
+
+**修盘为什么不用拆盘**：根分区挂着读写时不能修，而这台车的 initrd（L4T R36.4.4）总是以读写
+方式挂载根分区，里面也没有 `e2fsck`，所以 “下次开机时检查” 不会生效。`fsck` 的做法是：把
+`jetson/maintenance/fsck_root.sh` 拷到车的内存盘 `/dev/shm`，用
+`systemd-run -p IgnoreOnIsolate=yes` 以 root 身份运行，脚本依次：
+
+1. 停掉 cron 开机拉起的程序（rosbridge、相机）。cron 的 `KillMode` 是 `process`，停 cron
+   时这些子进程不会跟着停，会一直写盘。
+2. 日志服务改写到内存（`journalctl --relinquish-var`）。它的套接字在切模式后还在，日志服务
+   可能被重新拉起来。
+3. 让 `emergency.service` 只挂起等待（`/run` 下的临时配置，重启就没了）。原来它会在屏幕上
+   显示 root 登录提示；root 账号是锁着的，提示一旦退出，所有服务就会重新起来。
+4. `systemctl isolate emergency.target`：停掉所有服务（SSH、桌面、ROS、docker），这个脚本
+   自己留下。把还在运行的服务和进程记进日志。
+5. 关掉系统盘上的交换文件 `/var/8GB.swap`，再把根分区改成只读。改不成，就只结束还在写根分区、
+   或者占着已删除文件的进程（不碰 PID 1 和这个脚本自己），再试几次；还是不行就**不检查**，
+   正常重启。
+6. `e2fsck -f -y` 修复只读的根分区（`e2fsck` 允许对只读挂载的根分区这样做）。
+7. 立即重启，不再改回读写。
+
+全程日志写在 EFI 分区（vfat，是另一个文件系统）：`/boot/efi/rosmaster-fsck.log`，每行立即
+写盘；内核消息在 `/boot/efi/rosmaster-fsck-kmsg.log`，每 2 秒写盘一次。电脑这边等车回来
+（SSH 刚开机时会拒绝几次握手，程序会重试 2 分钟）后读出这两个日志，打印第一个，并在
+`datasets/car_maintenance/<时间>/` 各留一份；最后看内核的错误计数（`e2fsck` 修好后会清零）。
+日志里没有 `e2fsck exit` 就说明没有修，程序会明确说出来。开始前要输入 `FSCK` 确认。修的过程中
+不要断电。`e2fsck` 可能删掉损坏的文件（磁盘已备份）。车每次开机，机械臂都会摆到出厂的开机
+姿态。
+
+**实测（2026-12-10）**：
+- `car_power reboot`：98 秒后 SSH 回来，rosbridge 由开机自启拉起，**软重启后的开机自启通过**。
+- `car_power fsck` 第一次**没修成**：
+  - 停服务后，cron 拉起的 ROS 进程还在写盘，根分区改不成只读；
+  - 当时的脚本接着用 `killall5 -9` 结束了所有进程，几秒内 SSH 又起来了（很可能是 root 登录
+    提示退出，所有服务重新起来）；随后车软件重启（复位原因 `MAINSWRST`，不是看门狗）；
+  - 当时的日志不是逐行写盘的，后面发生了什么没记下来；
+  - 车回来后错误计数还在（15，之后每次 SSH 登录 +1）。
+- 上面的第 1、3、5 步和逐行写盘、内核日志都是为此加的。
+- 车上的 systemd 是 249，`systemctl kill` 的参数叫 `--kill-who`，不是新版的 `--kill-whom`。
+- `car_power fsck` 第二次（改过的版本）**修好了**：
+  - 停服务用了 66 秒，之后只剩这个脚本，根分区第一次就改成只读；
+  - `e2fsck` 20 秒跑完，退出码 3（已修复，需要重启），然后立即重启；
+  - 车回来后错误计数 0，rosbridge 和相机由开机自启拉起；
+  - 日志和内核消息在 officepc 的 `datasets/car_maintenance/20261210-120052/`。
+- `e2fsck` 修了这些：
+  - 位图、空闲块计数和引用计数，空闲空间多出约 97 MB；
+  - `/var/log/auth.log` 的块数（就是每次 SSH 登录都报错的那个文件）；
+  - `~/m3pro_ext_ws/systemd`：这个目录的数据块和 cups 的一份日志重叠，目录内容没救回来，
+    现在是空的；
+  - `~/.config/systemd/user` 里两条 `m3pro-boot-home.service` 的条目指向已删除的文件，已清掉。
+- 修复后还要注意的：
+  - 有几对文件名指向同一份数据。其中 `~/m3pro_ext_ws/scripts/boot_home.py` 和我们的
+    `~/rosmaster_demo/rosmaster_demo_services.sh` 是同一个文件，`boot_home.py` 原来的内容早就
+    丢了。我们的脚本已另存成独立的一份（核对过盘上内容和仓库一致），所以 `boot_home.py`
+    现在只是我们脚本的一份旧副本；
+  - 其余几对是 `~/.ros/log` 里的日志，不影响使用；
+  - 修盘前，GNOME 的索引缓存 `~/.cache/tracker3/files/meta.db-wal` 丢了数据，它会自己重建；
+  - 需要之前那位 AI 的 `boot_home.py`、`m3pro_ext_ws/systemd` 的话，从备份拷回来即可；
+  - 每次开机 `systemd-fstab-generator` 报 `/etc/fstab` 里交换文件重复（出厂配置的问题），
+    交换文件照样启用，没有改。
 
 ## 分析脚本：`pc_client/handover/analyse_capture.py`
 
@@ -674,7 +748,8 @@ Google 官方地址（float16 第 1 版，7.8 MB，sha256 见 `hand_detect.MODEL
    捧着的手心当成糖。
 3. 挤压量：默认已改成 2 mm，目前只跑了 3 次（全部夹住）。多跑几轮确认夹住率；还想更轻，
    可以试 1 mm（`--squeeze 1`），或者让夹紧值不跟着被压扁后变窄的宽度估计走。
-4. 一键启动：已做（`start-demo.cmd`，见上）。还要先关机再断电重启小车，验证开机自启；在
-   车上服务没起来时试一次 SSH 兜底；完整跑一次双击启动加递送。另外，演示前修一次小车的磁盘。
+4. 一键启动：已做（`start-demo.cmd`，见上）。还要用 `car_power reboot` 验证开机自启；在车上
+   服务没起来时试一次 SSH 兜底；完整跑一次双击启动加递送。小车的磁盘已经用 `car_power fsck`
+   修好（见上），以后用 `shutdown-car.cmd` 关机。
 5. 递送跑通之后做 demo 提速档。
 6. 换几个人、换灯光，再跑一次多变化流程，确认朝向值阈值 0.6；可以并到会场彩排里做。

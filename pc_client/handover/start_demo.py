@@ -28,8 +28,6 @@ In order:
 """
 
 import argparse
-import getpass
-import socket
 import subprocess
 import sys
 import time
@@ -40,6 +38,7 @@ import numpy
 import arm_control
 import pick_and_place as pick
 from pc_client.handover import deliver as dl
+from pc_client.handover.car_link import connect_ssh, port_open, wait_for
 from pc_client.handover import hand_detect
 from pc_client.red_rl import collect
 
@@ -71,69 +70,11 @@ OK, WARN, FAIL = 'ok', 'warn', 'FAIL'
 
 # ---- waiting for the car ------------------------------------------------------------
 
-def port_open(host, port, timeout=1.5):
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-def wait_for(ready, timeout, what, clock=time.monotonic, sleep=time.sleep, every_s=10.0,
-             out=print):
-    """Poll `ready` until true or `timeout` s pass, saying every `every_s` s that it waits."""
-    start = said = clock()
-    while True:
-        if ready():
-            return True
-        now = clock()
-        if now - start >= timeout:
-            return False
-        if now - said >= every_s:
-            out('  still waiting for {} ({:.0f} s)...'.format(what, now - start))
-            said = now
-        sleep(0.5)
-
-
 def camera_ready(streams):
     return streams.wait(0.5) and streams.depth() is not None
 
 
 # ---- starting the car's services from here -----------------------------------------
-
-def connect_ssh(host, user, ask_password=getpass.getpass, ssh_module=None):
-    """SSH to the car: this PC's keys first, then the password, asked here and not kept."""
-    paramiko = ssh_module
-    if paramiko is None:
-        import paramiko
-
-    def client():
-        ssh = paramiko.SSHClient()
-        known_hosts = Path.home() / '.ssh' / 'known_hosts'
-        if known_hosts.is_file():
-            ssh.load_host_keys(str(known_hosts))
-        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
-        return ssh
-
-    ssh = client()
-    if ssh.get_host_keys().lookup(host) is None:
-        raise RuntimeError('the car\'s host key is not in {}: check it once with '
-                           '"ssh {}@{}"'.format(Path.home() / '.ssh' / 'known_hosts', user, host))
-    try:
-        ssh.connect(host, username=user, timeout=8, auth_timeout=8, banner_timeout=8)
-        return ssh
-    except paramiko.SSHException:   # no key of ours accepted (or none at all)
-        ssh.close()
-    password = ask_password('Password for {}@{} (used for this login only): '.format(user, host))
-    ssh = client()
-    try:
-        ssh.connect(host, username=user, password=password, look_for_keys=False,
-                    allow_agent=False, timeout=8, auth_timeout=8, banner_timeout=8)
-    except Exception:
-        ssh.close()
-        raise
-    return ssh
-
 
 def run_services_script(ssh, script=SERVICES_SCRIPT, out=print):
     """Run the car's start script on the car from its text here; returns its exit status."""
