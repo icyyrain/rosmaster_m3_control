@@ -123,6 +123,18 @@ class EnvTests(unittest.TestCase):
             self.assertEqual(meta['start_offset_attempts'], 0)
             self.assertEqual(meta['start_offset_request_mm'], [0.0, 0.0, 0.0])
 
+    def test_a_fixed_height_calibration_replaces_the_cameras(self):
+        import tempfile
+        model = kinematics.gripper_height_mm([90, 18, 62, 24, 90, 90])
+        for fixed, expected in ((7.3, 7.3), (None, -1.8)):
+            with tempfile.TemporaryDirectory() as folder:
+                environment, session = self.make_env(folder)
+                session.args.height_bias_mm = fixed
+                self.reset(environment, session, height=model - 1.8,
+                           options={'start_offset': False})
+                self.assertAlmostEqual(environment.bias_mm, expected, places=3)
+                self.assertAlmostEqual(environment.audit.meta['measured_bias_mm'], -1.8, places=3)
+
     def test_close_passes_the_relocation_choice_on(self):
         import tempfile
         for options, expected in ((None, True), ({'relocate': False}, False)):

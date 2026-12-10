@@ -86,6 +86,8 @@ CLOSE_THRESHOLD = 0.0
 GRASP_REGION_HEIGHT_MM = 2.5     # at most this far above the grasp height
 GRASP_REGION_PX = 25.0           # and the sweet this close to the gripper pixel
 
+MAX_BIAS_GAP_MM = 20.0           # fixed height calibration against the camera's
+
 OBSERVATION_NAMES = (
     'target_dx', 'target_dy', 'target_visible', 'target_area',
     'height_to_grasp', 'joint1', 'joint2', 'joint3', 'joint4', 'step_fraction',
@@ -101,6 +103,24 @@ def teacher_args(host='192.168.2.4', port=9090, execute=True):
         descent_steps=10, settle=0.6, fast=True, creep_controller='auto',
         no_orient_gripper=True, skip_preflight=False, grasp_offset_mm=None,
         squeeze_mm=5.0, keep_holding=False, record=None, execute=execute)
+
+
+def height_bias(args, measured):
+    """What to add to the model's gripper height: args.height_bias_mm, or the measured one.
+
+    A fixed value this far from the camera's means the table is not where it
+    was when the value was found, so nothing is picked.
+    """
+    fixed = getattr(args, 'height_bias_mm', None)
+    if isinstance(fixed, bool) or not isinstance(fixed, (int, float)):
+        return measured
+    print('  height calibration: fixed {:+.1f} mm (the camera says {:+.1f})'.format(
+        fixed, measured))
+    if abs(measured - fixed) > MAX_BIAS_GAP_MM:
+        raise RuntimeError('The camera puts the gripper {:.0f} mm from where the fixed height '
+                           'calibration does. Has the table or the car moved?'.format(
+                               abs(measured - fixed)))
+    return float(fixed)
 
 
 def in_grasp_region(observation):
@@ -431,7 +451,8 @@ class RedSweetApproachEnv(gym.Env):
                     'The sweet is {:.0f} mm from the base; episodes are only run '
                     'between {:.0f} and {:.0f} mm. Move it nearer the middle of the '
                     'view.'.format(reach, *REACH_RADIUS_MM))
-            self.bias_mm = state['height'] - kinematics.gripper_height_mm(session.pose)
+            measured = state['height'] - kinematics.gripper_height_mm(session.pose)
+            self.bias_mm = height_bias(session.args, measured)
             self.pitch_sum = sum(session.pose[1:4])
             if self.start_offset:
                 request, attempts = self._start_offset()
@@ -446,6 +467,7 @@ class RedSweetApproachEnv(gym.Env):
             'object_top_mm': session.object_top_mm,
             'stop_height_mm': session.stop_height_mm,
             'bias_mm': self.bias_mm,
+            'measured_bias_mm': measured,
             'start_offset': self.start_offset,
             'start_offset_request_mm': [round(v, 2) for v in request],
             'start_offset_attempts': attempts,

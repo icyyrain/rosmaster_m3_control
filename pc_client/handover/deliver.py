@@ -141,6 +141,12 @@ LOAD_GRIP_CMD = 160
 # picker's 5 mm (165 on a 26 mm sweet) squashed sweets; 3 mm (162) held 11 of 11
 # but still dented them; 2 mm (161) held 3 of 3 with less denting (2026-12-10).
 PICK_SQUEEZE_MM = 2.0
+# Added to the model's gripper height, instead of reading it off the camera at
+# the end of every descent: the median of 36 picks. The reading swings with how
+# far the arm and the depth picture have settled (-1.8 to 11.4 mm just after the
+# move, -6 at rest), and the jaws close that much higher or lower; all four closes
+# with it below 0 missed (2026-12-10). Find it again on another table.
+PICK_HEIGHT_BIAS_MM = 7.3
 SQUEEZE_RANGE_MM = (1.0, 6.0)
 LOAD_S = 15.0                   # 10 s was too short to put the sweet in and step back
 # Between picked deliveries: time to put the next sweet down and take the hand
@@ -709,6 +715,8 @@ def session_args(args, execute):
     from pc_client.red_rl import env as red_env
     settings = red_env.teacher_args(args.host, args.port, execute=execute)
     settings.squeeze_mm = getattr(args, 'squeeze', PICK_SQUEEZE_MM)
+    settings.quick_descent = not getattr(args, 'slow_descent', False)
+    settings.height_bias_mm = PICK_HEIGHT_BIAS_MM
     return settings
 
 
@@ -741,6 +749,8 @@ def parse_args(argv=None):
     parser.add_argument('--keep-ldp', action='store_true',
                         help="Leave the depth camera's laser distance protection as it is "
                              '(by default it is switched off at start).')
+    parser.add_argument('--slow-descent', action='store_true',
+                        help='With --pick: come down to the sweet in 10 looks as before, not 5.')
     parser.add_argument('--squeeze', type=float, default=PICK_SQUEEZE_MM,
                         help='With --pick: close this much narrower than the sweet, mm ({:.0f}-{:.0f}).'.format(
                             *SQUEEZE_RANGE_MM))

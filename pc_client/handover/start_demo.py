@@ -261,6 +261,8 @@ def deliver_command(args):
                '--port', str(args.port)]
     if args.squeeze is not None:
         command += ['--squeeze', str(args.squeeze)]
+    if args.slow_descent:
+        command.append('--slow-descent')
     return command
 
 
@@ -303,6 +305,8 @@ def parse_args(argv=None):
     parser.add_argument('--count', type=int, default=DEFAULT_COUNT,
                         help='Hand-over rounds, a new sweet each (1-20, default {}).'.format(
                             DEFAULT_COUNT))
+    parser.add_argument('--slow-descent', action='store_true',
+                        help='Passed to deliver: come down to the sweet in 10 looks, not 5.')
     parser.add_argument('--squeeze', type=float,
                         help='Passed to deliver (default: its own, {:.0f} mm).'.format(
                             dl.PICK_SQUEEZE_MM))

@@ -80,6 +80,17 @@ import table_plane
 # needs about 8 degrees over the whole path, so it is left to the aligner.
 GOAL_J2, GOAL_J3 = 18, 62
 
+# The quick descent (args.quick_descent, the hand-over demo): the same straight
+# joint path in 5 looks instead of 10, as fractions of the way to the goal. The
+# last step is the shortest, as nothing corrects the image shift it leaves. On 7
+# logged real descents two of the old waypoints taken at once put the sweet at
+# most 74 px from where the Jacobian predicts, against a GATE_PX of 170 (one
+# waypoint: 49, three: 106).
+QUICK_DESCENT = (0.25, 0.5, 0.7, 0.87, 1.0)
+QUICK_MS_PER_DEG = 40           # the hand-over itself moves at 30
+QUICK_MIN_MS = 600
+QUICK_WAIT_S = 0.25             # after each move, before looking
+
 CREEP_STEPS = 5
 ADAPTIVE_CREEP_STEPS = 12
 ADAPTIVE_MAX_JOINT_STEP = 1
@@ -824,19 +835,42 @@ def align(session):
     return None
 
 
+def descent_fractions(args):
+    """How far along the way to GOAL_J2/GOAL_J3 the descent stops to look, in order."""
+    if getattr(args, 'quick_descent', False) is True:
+        return QUICK_DESCENT
+    return tuple(step / float(args.descent_steps) for step in range(1, args.descent_steps + 1))
+
+
+def descent_timing(args, delta):
+    """(move in ms, settle argument for Session.send) for one descent step."""
+    if getattr(args, 'quick_descent', False) is not True:
+        return 900, 1.6
+    duration = max(QUICK_MIN_MS, int(QUICK_MS_PER_DEG * max(abs(d) for d in delta)))
+    # send sleeps settle * args.settle: undo that, so the move is always waited out.
+    return duration, (duration / 1000.0 + QUICK_WAIT_S) / (args.settle or 1.0)
+
+
 def descend(session, state):
+    """Down to GOAL_J2/GOAL_J3, aligning on the way. The state at the last pose, or None.
+
+    Never a state from an earlier pose: the caller calibrates the model's height
+    with it, and one step old it reads 20 mm (quick: 27 mm) too high, enough to
+    drive the jaws into the table.
+    """
     print('=== descend ===')
     start = list(session.pose)
     lost = 0
-    for step in range(1, session.args.descent_steps + 1):
+    predicted = None
+    for step, fraction in enumerate(descent_fractions(session.args), 1):
         j1, j4 = session.aligned_step(state, 0.6, 4.0)
-        fraction = step / float(session.args.descent_steps)
         j2 = int(round(start[1] + fraction * (GOAL_J2 - start[1])))
         j3 = int(round(start[2] + fraction * (GOAL_J3 - start[2])))
         delta = (j1 - session.pose[0], j2 - session.pose[1],
                  j3 - session.pose[2], j4 - session.pose[3])
         predicted = reach_candy.predict_target(session.last_px, delta)
-        session.send([j1, j2, j3, j4, session.pose[4], session.pose[5]], 900, 1.6)
+        duration, settle = descent_timing(session.args, delta)
+        session.send([j1, j2, j3, j4, session.pose[4], session.pose[5]], duration, settle)
 
         fresh = session.look(predicted)
         if fresh is None:
@@ -852,6 +886,10 @@ def descend(session, state):
         if state['height'] is not None and state['height'] <= HEIGHT_FLOOR_MM:
             print('  stopping at the {:.0f} mm height floor'.format(HEIGHT_FLOOR_MM))
             break
+    if lost:
+        state = _look_adaptive(session, predicted)
+        if state is None:
+            print('  giving up: the target is not visible where the descent ended')
     return state
 
 
