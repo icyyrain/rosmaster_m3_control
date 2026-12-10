@@ -49,7 +49,7 @@ import kinematics
 from pc_client.handover import live
 
 PAGE = Path(__file__).resolve().parent / 'webui' / 'index.html'
-JOINT_NAMES = ['底座旋转', '大臂', '小臂', '腕部俯仰', '腕部旋转', '夹爪']
+JOINT_NAMES = ['J1：底座旋转', 'J2：大臂', 'J3：小臂', 'J4：腕部俯仰', 'J5：腕部旋转', 'J6：夹爪']
 VIDEO_STALE_S = 2.0
 TICK_S = 0.1
 MAX_INGEST_BYTES = 8 * 1024 * 1024
