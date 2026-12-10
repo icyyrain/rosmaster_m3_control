@@ -59,10 +59,10 @@ START_OFFSET_MM = dict(radial=(-12.0, 6.0), lateral=(-12.0, 12.0), up=(0.0, 10.0
 START_ATTEMPTS = 3
 # Where the sweet may be, as the gripper's distance from the base at the end
 # of the rule descent (it predicts the grasp within about 4 mm, sd 3.6 over 107
-# episodes). 190-245 mm kept 83 of 84 held episodes and would have stopped 5
-# of 23 failures, among them three in the first S2 run with the sweet rolled
-# out to 247-274 mm, further than any demonstration reached.
-REACH_RADIUS_MM = (190.0, 245.0)
+# episodes). Originally 190-245 mm for S2 RL training; widened to 175-260 mm
+# for the rule expert in the hand-over demo (together with cartesian.py's wider
+# fallback pitch and lower joint 2 floor, covering sweets ~175-277 mm out).
+REACH_RADIUS_MM = (175.0, 260.0)
 # A borderline check can flip between looks: S2 stopped on a colour margin of
 # +3 against a pass mark of >3, the sweet lying logo-up with little red showing.
 # Looking again costs a second; a scene that keeps failing still stops.
@@ -79,7 +79,11 @@ CLOSE_THRESHOLD = 0.0
 # however far off: in the first auto-close evaluation (2026-10-20) three of
 # twenty episodes ran out of steps at the grasp height, 45-65 px off and
 # bouncing either side of the sweet, and grasps that far off have held.
-GRASP_REGION_HEIGHT_MM = 1.5     # at most this far above the grasp height
+# At far reach (~257 mm) one integer servo step moves ~2.5 mm vertically, so
+# 1.5 mm deadlocked at +1.52 mm with cartesian.step standing still until step
+# limit (20261210-141545-8f9509); 2.5 mm matches one servo step while staying
+# below the sweet's top.
+GRASP_REGION_HEIGHT_MM = 2.5     # at most this far above the grasp height
 GRASP_REGION_PX = 25.0           # and the sweet this close to the gripper pixel
 
 OBSERVATION_NAMES = (

@@ -123,7 +123,7 @@ LIFT_LADDER = [(33, 53), (54, 40), (90, 20)]
 PLACE_RELEASE_CLEARANCE_MM = 10.0
 HELD_PIXEL_DRIFT_PX = 60.0
 
-J1_BAND = (70, 110)
+J1_BAND = (60, 120)
 J4_BAND = (0, 70)
 
 # Range band the FK descent path is valid over. It was solved at 265 mm, and

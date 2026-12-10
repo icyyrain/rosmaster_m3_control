@@ -35,12 +35,12 @@ import pick_and_place as pick
 MAX_STEP_MM = 4.0
 JOINT_REACH_DEG = 2
 TIGHT_PITCH_DEG = 2
-WIDE_PITCH_DEG = 10
+WIDE_PITCH_DEG = 18
 PITCH_TOLERANCE_DEG = WIDE_PITCH_DEG
 PITCH_PENALTY = 0.03             # mm^2 per degree^2 of tilt, in the wide search
 FALLBACK_MM = 1.5                # widen when the tight search misses by more
 MOTION_PENALTY = 0.05            # mm^2 per degree^2: prefer the smaller move
-JOINT2_FLOOR_DEG = 6             # keep joint 2 clear of its 0 degree stop
+JOINT2_FLOOR_DEG = 2             # keep joint 2 clear of its 0 degree stop
 FLOOR_PENALTY = 25.0             # mm^2 per degree^2 below that
 
 _DELTAS = np.asarray(list(itertools.product(

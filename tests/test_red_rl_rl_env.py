@@ -154,7 +154,7 @@ class EnvTests(unittest.TestCase):
 
     def test_a_sweet_out_of_reach_stops_before_the_policy(self):
         import tempfile
-        for pose in ([90, 18, 62, 45, 90, 90], [90, 30, 50, 10, 90, 90]):  # 288, 185 mm
+        for pose in ([90, 18, 62, 45, 90, 90], [90, 18, 62, 0, 90, 90]):   # 288, 163 mm
             with tempfile.TemporaryDirectory() as folder:
                 environment, session = self.make_env(folder)
 
