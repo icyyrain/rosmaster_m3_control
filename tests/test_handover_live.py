@@ -1,5 +1,7 @@
 import asyncio
 import base64
+import contextlib
+import io
 import json
 import os
 import socket
@@ -8,6 +10,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 from pc_client.handover import live
 from pc_client.handover import live_hub as hub_module
@@ -72,6 +75,34 @@ class StateTests(unittest.TestCase):
         snapshot = state.snapshot()
         self.assertEqual((snapshot['headline'], snapshot['round']['number']), ('近一点', 2))
         self.assertFalse(state.apply(dict(event='nonsense')))
+
+    def test_idle_until_a_demo_says_otherwise_and_back_to_idle_if_it_goes_mid_run(self):
+        state = hub_module.LiveState(clock=lambda: 0.0)
+        snapshot = state.snapshot()
+        self.assertEqual((snapshot['phase']['key'], snapshot['headline'], snapshot['demo']),
+                         ('idle', live.PHASES['idle'], dict(connected=False)))
+        state.demo_connected = True
+        state.apply(dict(event='status', phase=dict(key='delivering', text='糖来了'),
+                         round=dict(number=3, count=10, delivered=2),
+                         checks=[dict(name='深度', level='ok', detail='')]))
+        state.demo_gone()                               # Ctrl+C, a crash: not a resting phase
+        snapshot = state.snapshot()
+        self.assertEqual((snapshot['phase']['key'], snapshot['round'], snapshot['checks']),
+                         ('idle', None, []))
+        self.assertFalse(snapshot['demo']['connected'])
+        state.apply(dict(event='status', phase=dict(key='finished', text='演示结束，谢谢观看'),
+                         round=dict(number=10, count=10, delivered=9)))
+        state.demo_gone()                               # finished: the audience keeps seeing it
+        snapshot = state.snapshot()
+        self.assertEqual((snapshot['phase']['key'], snapshot['round']['delivered']), ('finished', 9))
+
+    def test_a_new_phase_drops_the_last_message(self):
+        state = hub_module.LiveState(clock=lambda: 0.0)
+        state.apply(dict(event='status', phase=dict(key='failed', text='暂停'), message='no camera'))
+        self.assertEqual(state.message, 'no camera')
+        state.apply(dict(event='status', phase=dict(key='starting', text='准备中'), round=None,
+                         checks=[]))
+        self.assertEqual((state.message, state.round, state.checks), (None, None, []))
 
     def test_the_arm_view_at_home(self):
         state = hub_module.LiveState(clock=lambda: 10.0)
@@ -225,6 +256,28 @@ class HubTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             urllib.request.urlopen(self.base + '/nothing', timeout=5)
 
+    def test_waits_idle_before_the_demo_and_goes_back_to_idle_when_it_vanishes(self):
+        with socket.create_connection(('127.0.0.1', self.hub.ingest_port), timeout=5):
+            pass                                        # ensure_hub's probe: not a demo
+        time.sleep(0.2)
+        state = self.state()
+        self.assertEqual((state['phase']['key'], state['demo']['connected']), ('idle', False))
+        self.feed.phase('delivering')
+        self.feed.round(3, 10, 2)
+        self.assertTrue(self.feed.flush(5.0))
+        self.assertTrue(self.wait_for(lambda: self.state()['demo']['connected']))
+        self.assertEqual(self.state()['phase']['key'], 'delivering')
+        self.feed.close()                               # gone mid-run
+        self.assertTrue(self.wait_for(lambda: self.state()['phase']['key'] == 'idle'))
+        state = self.state()
+        self.assertEqual((state['round'], state['demo']['connected']), (None, False))
+
+        second = live.LiveFeed(self.hub.ingest_port, retry_s=0.1)
+        second.phase('finished')
+        second.close(timeout=2.0)
+        self.assertTrue(self.wait_for(lambda: not self.state()['demo']['connected']))
+        self.assertEqual(self.state()['phase']['key'], 'finished')
+
     def test_a_status_viewer_hears_of_every_change_while_the_arm_moves(self):
         status = ws_connect(self.hub.http_port, '/ws/status')
         ws_read(status)
@@ -241,6 +294,37 @@ class HubTests(unittest.TestCase):
         between = [v for v in seen if 60.0 < v < 90.0]
         self.assertGreaterEqual(len(between), 2)       # ticks while moving, not just ends
         self.assertEqual(seen[-1], 60.0)
+
+
+class CommandLineTests(unittest.TestCase):
+    def run_main(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = hub_module.main(argv)
+        return code, out.getvalue()
+
+    def test_a_second_start_only_opens_the_page(self):
+        opened = []
+        with mock.patch.object(hub_module, 'listening', lambda port, *a, **k: True), \
+                mock.patch.object(hub_module.webbrowser, 'open', opened.append):
+            code, out = self.run_main(['--open'])
+        self.assertEqual((code, opened), (0, ['http://localhost:8765/']))
+        self.assertIn('already running', out)
+
+    def test_a_port_in_use_is_said_plainly(self):
+        with mock.patch.object(hub_module, 'listening', lambda port, *a, **k: False), \
+                mock.patch.object(hub_module, 'HubThread', side_effect=OSError('in use')):
+            code, out = self.run_main([])
+        self.assertEqual(code, 1)
+        self.assertIn('--port', out)
+
+    def test_no_browser_is_not_an_error(self):
+        def broken(url):
+            raise RuntimeError('no browser')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            hub_module.open_page('http://localhost:8765/', opener=broken)
+        self.assertIn('by hand', out.getvalue())
 
 
 class FeedTests(unittest.TestCase):

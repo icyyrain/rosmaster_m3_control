@@ -3,11 +3,15 @@
 """The demo's screen server: a web page, plus the same data for any other UI.
 
     python -m pc_client.handover.live_hub            # serve http://localhost:8765/
+    python -m pc_client.handover.live_hub --open     # and open it in the browser (start-screen.cmd)
     python -m pc_client.handover.live_hub --fake     # with made-up data, no car needed
     python -m pc_client.handover.live_hub --host 0.0.0.0   # reachable from other machines
 
-start_demo starts one inside itself (see --ui-port there), so this command is
-for trying the page or building another UI without the demo running.
+Started on its own (start-screen.cmd) the page is there before the demo and
+stays between runs: it shows the idle text until a demo program connects, and
+goes back to it if they all go without saying they have finished. start_demo
+sends to a hub already running here; with none, it starts one inside itself
+(see --ui-port there), which goes when start_demo does.
 
 Served on the HTTP port (docs/LIVE_API.md has the details):
 
@@ -28,6 +32,7 @@ Standard library only (asyncio), so nothing needs installing.
 
 import argparse
 import asyncio
+import webbrowser
 import base64
 import collections
 import hashlib
@@ -50,6 +55,9 @@ TICK_S = 0.1
 MAX_INGEST_BYTES = 8 * 1024 * 1024
 MAX_CLIENT_FRAME = 64 * 1024
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+# Where the screen may stay once the demo programs have gone; from any other
+# phase it goes back to idle (the demo was stopped or crashed).
+RESTING_PHASES = ('idle', 'finished', 'failed', 'group_done')
 OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x1, 0x2, 0x8, 0x9, 0xA
 
 
@@ -65,7 +73,8 @@ class LiveState(object):
     def __init__(self, clock=time.time):
         self.clock = clock
         self.seq = 0
-        self.phase = None
+        self.phase = idle_phase()
+        self.demo_connected = False
         self.hint = None
         self.round = None
         self.checks = []
@@ -85,6 +94,7 @@ class LiveState(object):
                 self.phase = event['phase']
                 self.hint = event.get('hint')
                 self.countdown_until = event.get('countdown_until')
+                self.message = event.get('message')
             elif 'hint' in event:
                 self.hint = event['hint']
             for key in ('round', 'checks', 'message'):
@@ -96,6 +106,14 @@ class LiveState(object):
             return False
         self.seq += 1
         return True
+
+    def demo_gone(self):
+        """The demo programs have all disconnected: back to idle unless they said they were done."""
+        self.demo_connected = False
+        if (self.phase or {}).get('key') not in RESTING_PHASES:
+            self.phase, self.round, self.checks = idle_phase(), None, []
+        self.hint = self.countdown_until = self.message = None
+        self.seq += 1
 
     def command(self, pose, time_ms, t=None):
         t = self.clock() if t is None else float(t)
@@ -165,8 +183,13 @@ class LiveState(object):
         return dict(type='state', seq=self.seq, time=round(t, 3), phase=self.phase,
                     hint=self.hint, headline=headline, round=self.round,
                     countdown_until=self.countdown_until, checks=self.checks,
-                    message=self.message, arm=self.arm_view(t),
+                    message=self.message, demo=dict(connected=self.demo_connected),
+                    arm=self.arm_view(t),
                     video=dict(live=self.video_live(t), fps=self.fps(t), frames=self.frames))
+
+
+def idle_phase():
+    return dict(key='idle', text=live.PHASES['idle'])
 
 
 # ---- WebSocket, the little this needs of it (RFC 6455) -----------------------------------------
@@ -257,6 +280,7 @@ class Hub(object):
         self.video_clients = set()
         self.frame = None
         self.servers = []
+        self.publishers = set()         # ingest connections that have sent something
         self._was_moving = False
         self._was_live = False
 
@@ -305,6 +329,11 @@ class Hub(object):
                 if size > MAX_INGEST_BYTES:
                     break
                 payload = await reader.readexactly(size)
+                if writer not in self.publishers:     # not a probe (ensure_hub): a demo program
+                    self.publishers.add(writer)
+                    if not self.state.demo_connected:
+                        self.state.demo_connected = True
+                        self.publish_state()
                 if kind == live.KIND_JSON:
                     try:
                         event = json.loads(payload.decode('utf-8'))
@@ -319,6 +348,11 @@ class Hub(object):
             pass
         finally:
             writer.close()
+            if writer in self.publishers:
+                self.publishers.discard(writer)
+                if not self.publishers:
+                    self.state.demo_gone()
+                    self.publish_state()
 
     # ---- viewers ----
 
@@ -575,14 +609,29 @@ def main(argv=None):
                              'machines in (the camera shows the audience\'s hands).')
     parser.add_argument('--port', type=int, default=live.DEFAULT_HTTP_PORT)
     parser.add_argument('--fake', action='store_true', help='Play made-up data, no car needed.')
+    parser.add_argument('--open', action='store_true', help='Open the page in the browser.')
     args = parser.parse_args(argv)
-    hub = HubThread(args.host, args.port).start()
+    url = page_url(args.host, args.port)
+    if listening(args.port + 1):
+        print('The screen is already running: {}'.format(url))
+        if args.open:
+            open_page(url)
+        return 0
+    try:
+        hub = HubThread(args.host, args.port).start()
+    except OSError as error:
+        print('Could not serve on port {}: {}. Another program uses it; try --port.'.format(
+            args.port, error))
+        return 1
     print('Serving {} (state: /api/state, /ws/status; camera: /ws/video, /video.mjpg); '
           'the demo programs send to 127.0.0.1:{}. Ctrl+C stops.'.format(
               page_url(args.host, hub.http_port), hub.ingest_port))
+    print('Keep this window open while the screen is in use; closing it stops the screen.')
     stop = threading.Event()
     if args.fake:
         threading.Thread(target=run_fake, args=(hub.ingest_port, stop), daemon=True).start()
+    if args.open:
+        open_page(page_url(args.host, hub.http_port))
     try:
         while True:
             time.sleep(1.0)
@@ -592,6 +641,13 @@ def main(argv=None):
         stop.set()
         hub.stop()
     return 0
+
+
+def open_page(url, opener=None):
+    try:
+        (opener or webbrowser.open)(url)
+    except Exception as error:      # no browser: the address is printed anyway
+        print('Could not open a browser ({}); open {} by hand.'.format(error, url))
 
 
 if __name__ == '__main__':

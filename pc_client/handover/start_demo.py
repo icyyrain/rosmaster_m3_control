@@ -32,6 +32,8 @@ In order:
 Throughout, a screen for the audience is served at http://localhost:8765/
 (live_hub.py): the hint, the round, the arm's estimated joint angles and the
 camera. Other UIs can take the same data from its sockets (docs/LIVE_API.md).
+To have the page up before this starts, and kept between runs, double-click
+start-screen.cmd first; this then sends to it.
 """
 
 import argparse
@@ -329,7 +331,7 @@ def parse_args(argv=None):
 def get_ready(args):
     """Steps 1-4. True if the self-check passed and the arm is at HOME."""
     screen = live.feed()
-    screen.phase('starting')
+    screen.phase('starting', round=None, checks=[])    # a screen left on keeps the last run's
     print('1/4 Waiting for the car at {}:{} (it starts its services about a minute after '
           'power-on)...'.format(args.host, args.port))
     bridge_up = lambda: port_open(args.host, args.port)     # noqa: E731

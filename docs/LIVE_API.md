@@ -8,13 +8,19 @@
 
 | 方式 | 命令 | 说明 |
 | --- | --- | --- |
-| 跟着演示一起起 | 双击 `start-demo.cmd` | 默认端口 8765，只允许本机访问 |
+| 提前起好，一直开着 | 双击 `start-screen.cmd` | 起服务并打开浏览器；窗口开着服务就在，关掉窗口服务就停。之后的 `start-demo` 都往这里推 |
+| 跟着演示一起起 | 双击 `start-demo.cmd` | 没有已经开着的服务时才起；默认端口 8765，只允许本机访问 |
 | 让别的机器也能连 | `start-demo.cmd --ui-host 0.0.0.0` | 第一次可能弹出 Windows 防火墙提示；画面里有观众的手 |
 | 不要屏幕 | `start-demo.cmd --no-ui` | |
 | 不连小车，用假数据开发界面 | `python -m pc_client.handover.live_hub --fake` | 循环播放一套假的阶段、关节角和画面 |
-| 只起服务 | `python -m pc_client.handover.live_hub [--host 0.0.0.0] [--port 8765]` | 再单独运行递送程序时，设环境变量 `ROSMASTER_LIVE_PORT=8766` |
+| 只起服务 | `python -m pc_client.handover.live_hub [--open] [--host 0.0.0.0] [--port 8765]` | `--open` 顺便打开浏览器。再单独运行递送程序时，设环境变量 `ROSMASTER_LIVE_PORT=8766` |
 
-演示程序退出后服务也就停了，页面会显示"未连接"，下次启动时自己重新连上。
+- 用 `start-screen.cmd` 起的服务，演示没开始时就在，两次演示之间也不停：还没有演示程序连上时
+  是待机画面（`phase.key` 为 `idle`）；演示程序全部断开时，如果最后的阶段是 `finished`、
+  `failed` 或 `group_done`，就停在那里，否则（被 Ctrl+C 或出错中断）回到待机，轮数和自检清空。
+  已经开着时再双击一次，只会再打开一次浏览器。
+- 由 `start-demo` 自己起的服务，`start-demo` 退出时一起停，页面显示"未连接"，下次启动时自己
+  重新连上。
 
 ## 接口
 
@@ -48,6 +54,7 @@
   "countdown_until": null,
   "checks": [{"name": "深度", "level": "ok", "detail": "86% of the picture has depth ..."}],
   "message": null,
+  "demo": {"connected": true},
   "arm": {
     "known": true,
     "moving": false,
@@ -73,6 +80,8 @@
 | `round` | 第几轮、一共几轮、已送出几颗；还没开始递送时是 `null` |
 | `countdown_until` | 放下一颗糖的倒计时结束时刻（Unix 秒，和 `time` 同一个时钟），没有倒计时时是 `null` |
 | `checks` | 最近一次自检，`level` 是 `ok`、`warn` 或 `FAIL` |
+| `message` | 给操作员看的原因（如 `failed` 时的 `no camera frames`），换阶段时清空 |
+| `demo.connected` | 有演示程序连着为 `true`；屏幕服务单独开着、演示没在运行时为 `false` |
 | `arm.known` | `false`：机械臂第一次回 HOME 之前，位置未知，`joints_deg` 等字段是 `null` |
 | `arm.joints_deg` | 6 个舵机角度（度），第 6 个是夹爪 |
 | `arm.from_home_deg` | 相对 HOME 的变化 |
@@ -90,6 +99,7 @@
 
 | key | 文字 | 什么时候 |
 | --- | --- | --- |
+| `idle` | 机械臂递糖演示马上开始 | 演示还没开始，或者中途断开了（见上） |
 | `starting` | 准备中：等待小车 | 等 rosbridge |
 | `camera` | 准备中：等待相机 | 等相机画面 |
 | `confirm` | 准备中：等待操作员确认 | 等操作员输入 `MOVE` |

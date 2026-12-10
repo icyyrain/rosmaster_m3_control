@@ -174,6 +174,8 @@ function render() {
   $("checks").innerHTML = "";
   checks.forEach(c => { const s = document.createElement("span"); s.className = c.level;
     s.textContent = c.name + (c.level === "ok" ? " ✓" : c.level === "warn" ? " !" : " ✗"); $("checks").appendChild(s); });
+  $("link").textContent = state.demo && state.demo.connected ? "已连接 · 演示程序运行中"
+                                                             : "已连接 · 演示程序没在运行";
   tickCountdown();
 }
 
@@ -191,8 +193,9 @@ socket("/ws/status", (data) => {
   render();
 }, (up) => {
   $("statusDot").className = up ? "dot on" : "dot";
-  $("link").textContent = up ? "已连接" : "未连接：演示程序没在运行，或刚退出";
-  if (!up) { $("headline").textContent = "等待演示程序…"; $("phase").textContent = ""; }
+  $("link").textContent = up ? "已连接" : "未连接：屏幕服务没在运行";
+  if (!up) { $("headline").textContent = "等待演示程序…"; $("phase").textContent = "";
+             $("round").textContent = ""; $("countdown").textContent = ""; }
 });
 
 socket("/ws/video", (blob) => {

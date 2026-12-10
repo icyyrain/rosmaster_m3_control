@@ -37,6 +37,7 @@ MAX_EVENTS = 500                # kept while no hub listens; the oldest go first
 
 # What the audience sees for each phase, when no hint is more precise.
 PHASES = {
+    'idle': '机械臂递糖演示马上开始',
     'starting': '准备中：等待小车',
     'camera': '准备中：等待相机',
     'confirm': '准备中：等待操作员确认',
