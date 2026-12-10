@@ -111,8 +111,11 @@ PATH_DIP_MM = 5.0               # how far below the lower end the path may go
 
 # Where palms are taken, from the j1 axis. Measured palms: 196-270 mm out,
 # -73..+9 mm sideways, 41-120 mm up (p5-p95); poses beyond about 280 mm out
-# or high and far cannot keep the jaws pointing down.
-ZONE_RADIUS_MM = (170.0, 290.0)
+# or high and far cannot keep the jaws pointing down. The inner edge was
+# 170 mm, which rejected first-time hands placed straight under the held sweet
+# at HOME (~117 mm forward, palms at 140-160 mm on 2026-12-10); 140 mm stays
+# clear of the chassis and solves with jaws 60+ deg down.
+ZONE_RADIUS_MM = (140.0, 290.0)
 ZONE_LATERAL_MM = 110.0
 ZONE_HEIGHT_MM = (25.0, 170.0)
 ZONE_CENTRE_MM = numpy.array([J1_AXIS_MM[0] + 230.0, J1_AXIS_MM[1] - 30.0, 70.0])

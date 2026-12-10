@@ -200,7 +200,8 @@ class CameraToBaseTests(unittest.TestCase):
 class ZoneTests(unittest.TestCase):
     def test_reasons(self):
         self.assertIsNone(dl.zone_problem(palm_at(230, -30, 70)))
-        self.assertEqual(dl.zone_problem(palm_at(150, 0, 70)), 'too_close')
+        self.assertIsNone(dl.zone_problem(palm_at(145, 0, 110)))
+        self.assertEqual(dl.zone_problem(palm_at(120, 0, 70)), 'too_close')
         self.assertEqual(dl.zone_problem(palm_at(300, 0, 70)), 'too_far')
         self.assertEqual(dl.zone_problem(palm_at(230, 130, 70)), 'off_to_side')
         self.assertEqual(dl.zone_problem(palm_at(230, 0, 10)), 'too_low')
