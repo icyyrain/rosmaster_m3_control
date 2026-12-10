@@ -218,6 +218,45 @@ class UnattendedCollectorTests(unittest.TestCase):
         self.assertEqual(evidence['reason'], 'dropped_while_carrying')
         self.assertTrue(relocation['dropped'])
 
+    def carry_home_run(self, lift_verdict, turn_verdict):
+        grasp = GRASPS[0]
+        session = self.lift_session(grasp)
+        session.streams.colour.return_value = 'lift frame'
+        carried = []
+
+        def carry(session_, lift, grasp_pose, held_frame, demo):
+            carried.append(held_frame)
+            return True, dict(reason='red_stayed_in_place')
+        with mock.patch.object(collect, 'assess_short_lift', return_value=dict(lift_verdict)), \
+                mock.patch.object(collect, '_audit_image', return_value=None), \
+                mock.patch.object(collect.hold_check, 'turn_check', return_value=(
+                    dict(turn_verdict), 'turn before', 'turn after')) as turn, \
+                mock.patch.object(collect, '_audit_frame', return_value=None), \
+                mock.patch.object(collect, 'carry_to_home', side_effect=carry):
+            _, evidence, relocation = collect.short_lift_and_release(
+                session, grasp, {}, mock.Mock(), auto=True, rng=random.Random(2),
+                relocate_hold=False, carry_home=True)
+        return turn, carried, evidence, relocation
+
+    def test_carrying_home_a_sure_hold_skips_the_base_turn(self):
+        turn, carried, evidence, relocation = self.carry_home_run(
+            {'success': True, 'reason': 'target_stayed_near_gripper_pixel'},
+            {'success': False, 'reason': 'must not be asked'})
+        turn.assert_not_called()
+        self.assertEqual(carried, ['lift frame'])        # judged at HOME against the lift
+        self.assertTrue(evidence['success'])
+        self.assertEqual(evidence['decided_by'], 'lift')
+        self.assertEqual(evidence['turn_check']['reason'], 'skipped_short_lift_held')
+        self.assertTrue(relocation['carried_home'] and relocation['held'])
+
+    def test_the_turn_still_decides_when_the_short_lift_cannot(self):
+        turn, carried, evidence, _ = self.carry_home_run(
+            {'success': None, 'reason': 'ambiguous_target_motion'},
+            {'success': True, 'reason': 'red_turned_with_the_camera'})
+        turn.assert_called_once()
+        self.assertEqual(carried, ['turn before'])
+        self.assertEqual((evidence['success'], evidence['decided_by']), (True, 'turn'))
+
     def test_auto_puts_back_in_place_when_not_confirmed(self):
         grasp = GRASPS[0]
         session = self.lift_session(grasp)

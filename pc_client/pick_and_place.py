@@ -328,6 +328,9 @@ class Session(object):
             colour_sink=self.recorder.submit if self.recorder is not None else None)
         self.rng = numpy.random.default_rng(31)
         self.pose = list(arm_control.HOME_POSE)
+        # time.monotonic() at which the last command's move ends; None until one is
+        # sent, so `pose` above is only an assumption until then.
+        self.move_ends = None
         self.last_px = None
         self.width_mm = args.width_mm
         self.acquired = False
@@ -361,6 +364,7 @@ class Session(object):
 
     def send(self, pose, duration, settle):
         self.pose = arm_control.clamp_pose(pose)
+        self.move_ends = time.monotonic() + duration / 1000.0
         self.link.send(self.pose, duration)
         time.sleep(max(0.15, settle * self.args.settle))
 

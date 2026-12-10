@@ -1,5 +1,6 @@
 import contextlib
 import io
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -10,6 +11,7 @@ from pc_client.red_rl import expert_pick
 
 import arm_control
 import gripper_state
+import pick_and_place as pick
 
 CLOSED = gripper_state.CLOSED_CMD
 GRASP = [90, 18, 62, 24, 90, CLOSED]          # end of a typical descent
@@ -104,6 +106,17 @@ class FullWaitTests(unittest.TestCase):
         wait = collect.full_wait(session, 5220)
         self.assertAlmostEqual(wait * session.args.settle, 5.72)
 
+    def test_carry_goes_at_the_hand_over_speed(self):
+        session = StubSession(LIFT, frame=None)
+        session.args = SimpleNamespace(settle=0.6)
+        waits = []
+        original = session.send
+        session.send = lambda pose, ms, wait: (waits.append(ms), original(pose, ms, wait))
+        quietly(collect.carry_to_home, session, LIFT, GRASP, 'lift', StubAudit())
+        largest = max(abs(LIFT[j] - arm_control.HOME_POSE[j]) for j in range(4))   # j2: 87 deg
+        self.assertEqual(waits[0], 30 * largest)
+        self.assertLess(waits[0], collect.relocate.move_ms(LIFT, collect.holding_home_pose(CLOSED)))
+
     def test_carry_waits_for_the_arm_to_arrive(self):
         session = StubSession(LIFT, frame=None)
         session.args = SimpleNamespace(settle=0.6)
@@ -121,6 +134,41 @@ class EnvHoldingTests(unittest.TestCase):
         environment.session = StubSession(collect.holding_home_pose(CLOSED))
         environment.holding = holding
         return environment
+
+    def test_no_second_trip_home_when_it_was_sent_there(self):
+        environment = self.bare_env(None)
+        environment.session.pose = list(arm_control.HOME_POSE)
+        environment.session.move_ends = time.monotonic() - 1.0     # the hand-over's return
+        environment._go_home()
+        self.assertEqual(environment.session.sent, [])
+        environment.session.pose = list(LIFT)                         # anywhere else: go
+        environment._go_home()
+        self.assertEqual(environment.session.sent, [list(arm_control.HOME_POSE)])
+
+    def test_a_pose_never_sent_is_not_trusted(self):
+        session = StubSession(arm_control.HOME_POSE)                  # assumed, never sent
+        self.assertFalse(red_env.already_sent(session, arm_control.HOME_POSE))
+        session.move_ends = None
+        self.assertFalse(red_env.already_sent(session, arm_control.HOME_POSE))
+
+    def test_waits_out_the_rest_of_the_move(self):
+        session, slept = StubSession(arm_control.HOME_POSE), []
+        session.move_ends = 10.0
+        self.assertTrue(red_env.already_sent(session, arm_control.HOME_POSE,
+                                             clock=lambda: 9.25, sleep=slept.append))
+        self.assertEqual(slept, [0.75])
+        self.assertTrue(red_env.already_sent(session, arm_control.HOME_POSE,
+                                             clock=lambda: 12.0, sleep=slept.append))
+        self.assertEqual(slept, [0.75])
+
+    def test_send_records_when_the_move_ends(self):
+        session = pick.Session.__new__(pick.Session)
+        session.link = SimpleNamespace(send=lambda pose, ms: True)
+        session.args = SimpleNamespace(settle=0.0)
+        with mock.patch.object(pick.time, 'sleep'):
+            before = time.monotonic()
+            session.send(list(arm_control.HOME_POSE), 3000, 4.0)
+        self.assertAlmostEqual(session.move_ends - before, 3.0, delta=0.1)
 
     def test_go_home_while_holding_keeps_the_jaws(self):
         environment = self.bare_env(dict(lift_pose=LIFT, grasp_pose=GRASP))

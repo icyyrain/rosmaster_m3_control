@@ -219,6 +219,22 @@ def safe_step(pose, request_mm, pitch_sum, height_of, lowest_mm, start_xy):
     return list(pose), np.zeros(3), True
 
 
+def already_sent(session, pose, clock=time.monotonic, sleep=time.sleep):
+    """Was `pose` the last command this session sent? Then wait out what is left of its move.
+
+    After a hand-over the arm is sent HOME and waits there for the next sweet;
+    sending HOME again at the next pick moved nothing and cost 2.4 s. A session
+    that has sent nothing only assumes HOME, so it is never taken as there.
+    """
+    ends = getattr(session, 'move_ends', None)
+    if not isinstance(ends, (int, float)) or list(session.pose) != arm_control.clamp_pose(pose):
+        return False
+    left = ends - clock()
+    if left > 0:
+        sleep(left)
+    return True
+
+
 def _fresh_episode(session):
     """Clear what one episode leaves in a reused Session.
 
@@ -334,6 +350,8 @@ class RedSweetApproachEnv(gym.Env):
         # With a sweet in the jaws HOME_POSE's half-open gripper would drop it.
         pose = (collect.holding_home_pose(self.session.pose[5]) if self.holding
                 else list(arm_control.HOME_POSE))
+        if already_sent(self.session, pose):
+            return
         self.session.send(pose, arm_control.HOMING_TIME_MS,
                           arm_control.HOMING_TIME_MS / 1000.0 + 1.0)
 

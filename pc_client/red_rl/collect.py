@@ -308,6 +308,17 @@ def full_wait(session, duration_ms, margin_s=0.5):
     return (duration_ms / 1000.0 + margin_s) / scale
 
 
+# Carrying a held sweet to HOME: the hand-over's speed (deliver.MOVE_MS_PER_DEG),
+# at which the same sweet in the same jaws has gone out to every palm without
+# falling. relocate's 60 ms per degree made the carry from the short lift ~5.5 s.
+CARRY_MS_PER_DEGREE = 30
+
+
+def carry_ms(start, end):
+    largest = max(abs(end[j] - start[j]) for j in range(4))
+    return max(relocate.MIN_MOVE_MS, int(CARRY_MS_PER_DEGREE * largest))
+
+
 def holding_home_pose(gripper_cmd):
     """HOME for joints 1-5 with the jaws left at `gripper_cmd`.
 
@@ -323,7 +334,7 @@ def carry_to_home(session, lift_pose, grasp_pose, held_frame, demo):
     HOME is where the hand-over waits: its camera view covers the whole area
     where a palm is offered. The move is checked on the forward kinematics so
     the sweet never travels lower than the short lift, and runs at the
-    relocation speed so it is not flung. At HOME the red near the jaws is
+    hand-over's speed (CARRY_MS_PER_DEGREE). At HOME the red near the jaws is
     compared with the photograph at the lift (a held sweet is rigid with the
     camera). Lost on the way, the jaws open at HOME, where nothing is under
     them. Without a frame to judge by it is taken as still held: opening on a
@@ -340,7 +351,7 @@ def carry_to_home(session, lift_pose, grasp_pose, held_frame, demo):
               'not carrying'.format(clearance))
         return None
     print('=== carry to HOME ===')
-    duration = relocate.move_ms(session.pose, target)
+    duration = carry_ms(session.pose, target)
     session.send(target, duration, full_wait(session, duration))
     frame = session.streams.colour()
     if frame is None or held_frame is None:
@@ -424,12 +435,21 @@ def short_lift_and_release(session, grasp_pose, state, demo, auto=False, rng=Non
     print('  short lift: {} ({})'.format(
         {True: 'held', False: 'not held', None: 'cannot tell'}[lift_evidence['success']],
         lift_evidence['reason']))
-    turn, lift_frame, turned_frame = hold_check.turn_check(session)
-    turn['image'] = _audit_frame(demo, turned_frame, 'base-turn.jpg')
-    print('  base turn {} deg: {} ({}; red shift {} px, overlap {})'.format(
-        hold_check.TURN_DEG,
-        {True: 'held', False: 'not held', None: 'cannot tell'}[turn['success']],
-        turn['reason'], turn.get('shift_px'), turn.get('overlap')))
+    if carry_home and lift_evidence['success'] is True:
+        # Going HOME anyway, where the hold is checked again: the turn would only
+        # confirm what the short lift says, which it has done every time
+        # (24 of 24 hand-over picks to 2026-12-10, and no short-lift "held" on an
+        # empty grip since short_lift_motion_v2). It decides when the lift cannot.
+        lift_frame = session.streams.colour()
+        turn = dict(method=hold_check.METHOD, success=None, reason='skipped_short_lift_held')
+        print('  base turn: skipped (the short lift says held; checked again at HOME)')
+    else:
+        turn, lift_frame, turned_frame = hold_check.turn_check(session)
+        turn['image'] = _audit_frame(demo, turned_frame, 'base-turn.jpg')
+        print('  base turn {} deg: {} ({}; red shift {} px, overlap {})'.format(
+            hold_check.TURN_DEG,
+            {True: 'held', False: 'not held', None: 'cannot tell'}[turn['success']],
+            turn['reason'], turn.get('shift_px'), turn.get('overlap')))
     auto_evidence = hold_check.combine(lift_evidence, turn)
     human_success = None if auto else ask_success()
     auto_label = {True: 'HELD', False: 'NOT HELD', None: 'INCONCLUSIVE'}[
