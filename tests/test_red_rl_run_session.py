@@ -9,6 +9,12 @@ from pc_client.red_rl import run_session
 
 
 class RunSessionTests(unittest.TestCase):
+    def test_trial_uses_the_car_selected_for_homing(self):
+        for options, expected in [([], '192.168.2.4'), (['--host', '192.168.2.3'], '192.168.2.3')]:
+            with self.subTest(host=expected), mock.patch.object(sys, 'argv', ['run_session'] + options):
+                flags = run_session.collector_args(run_session.arguments())
+                self.assertEqual(flags[flags.index('--host') + 1], expected)
+
     def test_zero_grasp_offset_reaches_session_parser(self):
         with mock.patch.object(sys, 'argv', ['run_session', '--grasp-offset-mm', '0']):
             self.assertEqual(run_session.arguments().grasp_offset_mm, 0.0)

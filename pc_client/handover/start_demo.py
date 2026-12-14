@@ -410,7 +410,8 @@ def main(argv=None, ask=input, run=run_deliveries):
         if not get_ready(args):
             return 1
         if args.check_only:
-            print('\n--check-only: not delivering. To start: python -m pc_client.handover.start_demo')
+            print('\n--check-only: not delivering. To start: python -m pc_client.handover.start_demo '
+                  '--host {} --port {}'.format(args.host, args.port))
             return 0
         while True:
             print('\nStarting the hand-over: {} rounds, 20 s between rounds for the next sweet. '

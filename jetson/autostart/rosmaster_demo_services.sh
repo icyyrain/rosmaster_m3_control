@@ -13,7 +13,9 @@
 BRIDGE_ENV="source /opt/ros/humble/setup.bash && source /home/jetson/yahboomcar_ws/install/setup.bash && source /home/jetson/m3pro_ext_ws/install/setup.bash && export ROS_DOMAIN_ID=30"
 CAMERA_ENV="source /opt/ros/humble/setup.bash && source /home/jetson/yahboomcar_ws/install/setup.bash && export ROS_DOMAIN_ID=30"
 BRIDGE_LAUNCH="ros2 launch m3pro_arm_bringup rosbridge.launch.py"
+# Factory images differ in their default camera name and colour resolution.
 CAMERA_LAUNCH="ros2 launch orbbec_camera dabai_dcw2.launch.py"
+CAMERA_ARGS="camera_name:=high_camera color_width:=1280 color_height:=720"
 BOOT_DELAY_S=${BOOT_DELAY_S:-0}
 STAY_S=30
 TRIES=3
@@ -46,6 +48,6 @@ start() {   # name env launch log check
 sleep "$BOOT_DELAY_S"
 start rosbridge "$BRIDGE_ENV" "$BRIDGE_LAUNCH" /tmp/rosmaster_rosbridge.log bridge_up
 bridge=$?
-start camera "$CAMERA_ENV" "$CAMERA_LAUNCH" /tmp/rosmaster_camera.log camera_up
+start camera "$CAMERA_ENV" "$CAMERA_LAUNCH $CAMERA_ARGS" /tmp/rosmaster_camera.log camera_up
 camera=$?
 exit $((bridge | camera))

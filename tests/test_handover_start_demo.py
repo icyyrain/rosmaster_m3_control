@@ -296,7 +296,8 @@ class CarScriptTests(unittest.TestCase):
         script = (REPO / 'jetson' / 'autostart' / 'rosmaster_demo_services.sh').read_text()
         session = (REPO / 'pc_client' / 'red_rl' / 'run_session.py').read_text()
         for launch in ('ros2 launch m3pro_arm_bringup rosbridge.launch.py',
-                       'ros2 launch orbbec_camera dabai_dcw2.launch.py'):
+                       'ros2 launch orbbec_camera dabai_dcw2.launch.py',
+                       'camera_name:=high_camera color_width:=1280 color_height:=720'):
             self.assertIn(launch, script)
             self.assertIn(launch, session)
         installer = (REPO / 'jetson' / 'autostart' / 'install.sh').read_text()

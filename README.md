@@ -13,14 +13,14 @@ ROS 2/rosbridge 与 ROSMASTER M3 Pro 交互，最终用于“读取真实机械�
 
 - 小车型号：Yahboom ROSMASTER M3 Pro
 - 小车主机：Jetson Orin NX，Ubuntu 22.04，ROS 2 Humble
-- 目前确认可用的有线 IP：`192.168.2.4`
-- 同事提供的备用地址：`192.168.2.3`
+- 旧车有线 IP：`192.168.2.4`（默认）
+- 新车有线 IP：`192.168.2.3`
 - SSH 用户名：`jetson`
 - SSH 密码：`yahboom`
 - ROS 域：`ROS_DOMAIN_ID=30`
 - 控制板串口：`/dev/myserial -> /dev/ttyUSB0`
 - USB 串口芯片：Silicon Labs CP2104，序列号 `02C4DDB5`
-- 深度相机：Orbbec DaBai DCW2，话题命名空间 `/high_camera`，驱动需手动启动
+- 深度相机：Orbbec DaBai DCW2，话题命名空间 `/high_camera`，随车启动
 - 相机**装在机械臂 `arm4` 连杆上**（eye-in-hand），画面是关节 1–4 的函数；
   关节 5 和夹爪在 `arm4` 下游，不影响画面
 - 实测的机械臂特性（回差、延迟、死区等）见 `docs/MEASUREMENTS.md`
@@ -39,9 +39,22 @@ ROS 2/rosbridge 与 ROSMASTER M3 Pro 交互，最终用于“读取真实机械�
 
 ## 从 Windows 连接小车
 
+两台车共用电脑端的 `192.168.2.10/24`。两车都用 ROS 域 30 和相同的话题名，
+请用网线直连本次要操作的一台，避免两车在同一 ROS 网络中互相收到指令。
+
+| 操作 | 旧车（192.168.2.4） | 新车（192.168.2.3） |
+| --- | --- | --- |
+| 递糖演示 | `start-demo.cmd` | `start-demo-3.cmd` |
+| 采集抓取数据 | `collect-red-sweet.cmd` | `collect-red-sweet-3.cmd` |
+| 关机 | `shutdown-car.cmd` | `shutdown-car-3.cmd` |
+
+新车入口调用原脚本并传入 `--host 192.168.2.3`。例如在 PowerShell 中运行
+`.\start-demo-3.cmd --check-only`，确认 `MOVE` 后机械臂会回 HOME 并自检。
+两车共用电脑上的 `start-screen.cmd`。
+
 1. 用网线把电脑与小车连接。
-2. 双击 `car-mode.cmd`，以管理员权限把指定网卡设置为 `192.168.2.10/24`。
-3. 验证网络：
+2. 若电脑的以太网还没有取得 `192.168.2.10/24`，双击 `car-mode.cmd` 设置网卡。
+3. 验证网络，以下以旧车为例，新车将两条命令的地址改为 `192.168.2.3`：
 
 ```powershell
 ping 192.168.2.4
@@ -53,8 +66,7 @@ ping 192.168.2.4
 ssh jetson@192.168.2.4
 ```
 
-出现密码提示后输入 `yahboom`。如果 `.4` 不通，可以在确认网卡配置正确后再尝试
-`192.168.2.3`。
+出现密码提示后输入对应小车的 SSH 密码。
 
 接回普通有线网络时，双击 `dhcp-mode.cmd` 恢复 IP 和 DNS 自动获取（网络需提供 DHCP）。`network-status.cmd` 只查看
 配置，不会修改网络。
@@ -104,7 +116,7 @@ ros2 topic echo /battery
 
 ### 2. 从 Windows 通过 rosbridge 读取 ROS 2
 
-rosbridge 已安装，但没有设置成开机启动。需要时在小车 SSH 终端手动运行：
+两台车均已配置 rosbridge 开机启动。需要手动启动时，在小车 SSH 终端运行：
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -147,10 +159,10 @@ ros2 launch m3pro_arm_bringup arm_stack.launch.py
 ### 3. 摄像头
 
 小车装有 Orbbec DaBai DCW2 深度相机（USB `2bc5:0561` 彩色 + `2bc5:06a0` 深度）。
-驱动没有设置自启动，需要时在小车上运行：
+两台车均已配置相机开机启动。不同镜像的默认相机名称和分辨率有差异，手动启动时请指定参数：
 
 ```bash
-ros2 launch orbbec_camera dabai_dcw2.launch.py
+ros2 launch orbbec_camera dabai_dcw2.launch.py camera_name:=high_camera color_width:=1280 color_height:=720
 ```
 
 话题在 `/high_camera` 命名空间下。实测（Windows 经 rosbridge 直连千兆）：

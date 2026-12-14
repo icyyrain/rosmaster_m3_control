@@ -42,7 +42,8 @@ CAMERA_COMMAND = (
     'bash -lc "source /opt/ros/humble/setup.bash && '
     'source /home/jetson/yahboomcar_ws/install/setup.bash && '
     'export ROS_DOMAIN_ID=30 && '
-    'exec ros2 launch orbbec_camera dabai_dcw2.launch.py"'
+    'exec ros2 launch orbbec_camera dabai_dcw2.launch.py '
+    'camera_name:=high_camera color_width:=1280 color_height:=720"'
 )
 
 
@@ -345,18 +346,9 @@ def arguments():
     return args
 
 
-def main():
-    args = arguments()
-    dataset = args.dataset if args.dataset.is_absolute() else ROOT / args.dataset
-    dataset.mkdir(parents=True, exist_ok=True)
-    if args.shadow_model:
-        model = (args.shadow_model if args.shadow_model.is_absolute()
-                 else ROOT / args.shadow_model)
-        if not model.is_file():
-            raise RuntimeError('Shadow model does not exist: {}'.format(model))
-    else:
-        model = None
-    experiment_args = []
+def collector_args(args):
+    """Forward the same car and pick settings to every trial subprocess."""
+    experiment_args = ['--host', args.host]
     if args.centre_compensation:
         experiment_args.append('--centre-compensation')
     if args.grasp_offset_mm is not None:
@@ -369,6 +361,21 @@ def main():
     if args.pregrasp_base_mm:
         experiment_args += ['--pregrasp-base-mm', str(args.pregrasp_base_mm),
                             '--pregrasp-down-mm', str(args.pregrasp_down_mm)]
+    return experiment_args
+
+
+def main():
+    args = arguments()
+    dataset = args.dataset if args.dataset.is_absolute() else ROOT / args.dataset
+    dataset.mkdir(parents=True, exist_ok=True)
+    if args.shadow_model:
+        model = (args.shadow_model if args.shadow_model.is_absolute()
+                 else ROOT / args.shadow_model)
+        if not model.is_file():
+            raise RuntimeError('Shadow model does not exist: {}'.format(model))
+    else:
+        model = None
+    experiment_args = collector_args(args)
 
     print('Rule-teacher data collection only; no model will control the arm.')
     print('No continuous video recording. Each real trial saves per-step images.')
