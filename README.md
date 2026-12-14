@@ -44,9 +44,14 @@ ROS 2/rosbridge 与 ROSMASTER M3 Pro 交互，最终用于“读取真实机械�
 
 | 操作 | 主力车（192.168.2.4） | 备用车（192.168.2.3） |
 | --- | --- | --- |
+| 机械臂单次回 HOME | `home-arm.cmd` | `home-arm-3.cmd` |
 | 递糖演示 | `start-demo.cmd` | `start-demo-3.cmd` |
 | 采集抓取数据 | `collect-red-sweet.cmd` | `collect-red-sweet-3.cmd` |
 | 关机 | `shutdown-car.cmd` | `shutdown-car-3.cmd` |
+
+手动回 HOME 时，等小车开机动作结束、rosbridge 就绪，停下其他控制程序并清空夹爪和运动范围。
+双击对应的脚本，核对 IP 后输入 `MOVE` 并回车。脚本只发一次 3 秒的 HOME 指令（含夹爪），
+不启动递糖，也不改变开机姿态。机械臂没有关节角反馈，请目视确认到位。
 
 备用车入口调用原脚本并传入 `--host 192.168.2.3`。例如在 PowerShell 中运行
 `.\start-demo-3.cmd --check-only`，确认 `MOVE` 后机械臂会回 HOME 并自检。
