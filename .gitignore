@@ -8,6 +8,9 @@ build/
 install/
 log/
 
+# Generated reports, build contexts and exported images
+/output/
+
 # IDE and OS files
 .idea/
 .vscode/
