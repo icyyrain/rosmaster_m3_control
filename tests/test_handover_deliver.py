@@ -347,6 +347,36 @@ class WatchTests(unittest.TestCase):
         self.assertIn('out_of_reach', status)
 
 
+class PickAuditTests(unittest.TestCase):
+    def test_robot_and_profile_are_saved_in_both_logs_even_on_a_miss(self):
+        import tempfile
+        from pc_client.red_rl import env
+
+        for host, role, options, profile in (
+                ('192.168.2.3', 'backup', [], (5, 7.3, 15, 2)),
+                ('192.168.2.4', 'primary', [], (5, 7.3, 15, 2)),
+                ('other', 'unknown', ['--legacy-pick', '--squeeze', '4'], (10, None, 25, 4))):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as folder:
+                args = dl.parse_args(['--execute', '--pick', '--host', host] + options)
+                robot = env.RedSweetApproachEnv(session=StubSession(), args=dl.session_args(args, True),
+                                                audit_root=Path(folder) / 'picks')
+                dl.tune_pick(robot, args)
+                audit = dl.Audit(folder, HOME_HOLDING, None)
+                try:
+                    dl.tag_pick_audits(audit, robot)
+                    name = robot.audit.start({})
+                    robot.audit.finish(outcome='not_held')
+                    audit.delivery({'number': 1, 'outcome': 'no_sweet'})
+                finally:
+                    audit.close()
+                delivery, = json.loads((Path(folder) / 'deliveries.json').read_text())
+                episode = json.loads((Path(folder) / 'picks' / name / 'episode.json').read_text())
+                for record in (delivery, episode):
+                    self.assertEqual((record['host'], record['robot_role']), (host, role))
+                    self.assertEqual(record['pick_profile'], dict(zip(
+                        ('descent_steps', 'height_bias_mm', 'align_px', 'squeeze_mm'), profile)))
+
+
 class AuditPictureTests(unittest.TestCase):
     def test_missing_depth_is_tinted_in_the_saved_picture(self):
         import tempfile

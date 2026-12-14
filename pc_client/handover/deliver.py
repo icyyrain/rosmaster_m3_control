@@ -623,6 +623,7 @@ class Audit(object):
         self.last_saved = -1e9
         self.log = open(self.out_dir / 'frames.jsonl', 'a', encoding='utf-8')
         self.deliveries = []
+        self.run_metadata = {}
         self.prompter = Prompter()
 
     def frame(self, t, bgr, hands, status, palm, moved, depth=None, plan=None):
@@ -673,7 +674,7 @@ class Audit(object):
         cv2.imwrite(str(self.out_dir / name.format(elapsed)), picture)
 
     def delivery(self, record):
-        self.deliveries.append(record)
+        self.deliveries.append({**self.run_metadata, **record})
         (self.out_dir / 'deliveries.json').write_text(json.dumps(self.deliveries, indent=2),
                                                       encoding='utf-8')
 
@@ -729,6 +730,24 @@ def tune_pick(environment, args):
     """The hand-over's own settings on the pick environment."""
     if not args.legacy_pick:
         environment.GRASP_ALIGN_PX = PICK_ALIGN_PX
+
+
+def tag_pick_audits(audit, environment):
+    """Identify the robot and configured pick in both logs, including missed rounds."""
+    settings = environment.args
+    roles = {'192.168.2.4': 'primary', '192.168.2.3': 'backup'}
+    metadata = {
+        'host': settings.host,
+        'robot_role': roles.get(settings.host, 'unknown'),
+        'pick_profile': {
+            'descent_steps': len(pick.descent_fractions(settings)),
+            'height_bias_mm': getattr(settings, 'height_bias_mm', None),
+            'align_px': environment.GRASP_ALIGN_PX,
+            'squeeze_mm': settings.squeeze_mm,
+        },
+    }
+    audit.run_metadata = metadata
+    environment.audit.run_metadata = metadata
 
 
 def parse_args(argv=None):
@@ -980,6 +999,8 @@ def main(argv=None):
         return 1
     detector = None if args.target is not None else hand_detect.HandDetector(video=True)
     audit = Audit(out_dir, collect.holding_home_pose(args.grip), None, every_s=args.every)
+    if environment is not None:
+        tag_pick_audits(audit, environment)
     print('Audit: {}'.format(out_dir))
     if not args.execute:
         print('Dry run: nothing is sent; the arm is assumed to be at HOME.')

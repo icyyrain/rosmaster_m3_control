@@ -13,8 +13,8 @@ ROS 2/rosbridge 与 ROSMASTER M3 Pro 交互，最终用于“读取真实机械�
 
 - 小车型号：Yahboom ROSMASTER M3 Pro
 - 小车主机：Jetson Orin NX，Ubuntu 22.04，ROS 2 Humble
-- 旧车有线 IP：`192.168.2.4`（默认）
-- 新车有线 IP：`192.168.2.3`
+- 主力车有线 IP：`192.168.2.4`（默认，递糖开发、调参与精度评估以这台为准）
+- 备用车有线 IP：`192.168.2.3`（可能存在机器个体差异，实测结果单独统计，见[递糖演示的统计口径](docs/HANDOVER_DEMO.md#车辆与统计口径)）
 - SSH 用户名：`jetson`
 - SSH 密码：`yahboom`
 - ROS 域：`ROS_DOMAIN_ID=30`
@@ -42,19 +42,19 @@ ROS 2/rosbridge 与 ROSMASTER M3 Pro 交互，最终用于“读取真实机械�
 两台车共用电脑端的 `192.168.2.10/24`。两车都用 ROS 域 30 和相同的话题名，
 请用网线直连本次要操作的一台，避免两车在同一 ROS 网络中互相收到指令。
 
-| 操作 | 旧车（192.168.2.4） | 新车（192.168.2.3） |
+| 操作 | 主力车（192.168.2.4） | 备用车（192.168.2.3） |
 | --- | --- | --- |
 | 递糖演示 | `start-demo.cmd` | `start-demo-3.cmd` |
 | 采集抓取数据 | `collect-red-sweet.cmd` | `collect-red-sweet-3.cmd` |
 | 关机 | `shutdown-car.cmd` | `shutdown-car-3.cmd` |
 
-新车入口调用原脚本并传入 `--host 192.168.2.3`。例如在 PowerShell 中运行
+备用车入口调用原脚本并传入 `--host 192.168.2.3`。例如在 PowerShell 中运行
 `.\start-demo-3.cmd --check-only`，确认 `MOVE` 后机械臂会回 HOME 并自检。
 两车共用电脑上的 `start-screen.cmd`。
 
 1. 用网线把电脑与小车连接。
 2. 若电脑的以太网还没有取得 `192.168.2.10/24`，双击 `car-mode.cmd` 设置网卡。
-3. 验证网络，以下以旧车为例，新车将两条命令的地址改为 `192.168.2.3`：
+3. 验证网络，以下以主力车为例，备用车将两条命令的地址改为 `192.168.2.3`：
 
 ```powershell
 ping 192.168.2.4

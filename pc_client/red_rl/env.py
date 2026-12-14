@@ -186,12 +186,13 @@ class AuditLog:
     def __init__(self, root):
         self.root = Path(root)
         self.path = None
+        self.run_metadata = {}
 
     def start(self, meta):
         name = time.strftime('%Y%m%d-%H%M%S') + '-' + '%06x' % random.getrandbits(24)
         self.path = self.root / name
         (self.path / 'images').mkdir(parents=True)
-        self.meta = dict(meta, episode=name, steps=[])
+        self.meta = {**self.run_metadata, **meta, 'episode': name, 'steps': []}
         return name
 
     def _image(self, frame, name):        # the interface collect._audit_image uses
