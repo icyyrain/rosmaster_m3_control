@@ -44,17 +44,17 @@ ROS 2/rosbridge 与 ROSMASTER M3 Pro 交互，最终用于“读取真实机械�
 
 | 操作 | 主力车（192.168.2.4） | 备用车（192.168.2.3） |
 | --- | --- | --- |
-| 机械臂单次回 HOME | `home-arm.cmd` | `home-arm-3.cmd` |
-| 递糖演示 | `start-demo.cmd` | `start-demo-3.cmd` |
-| 采集抓取数据 | `collect-red-sweet.cmd` | `collect-red-sweet-3.cmd` |
-| 关机 | `shutdown-car.cmd` | `shutdown-car-3.cmd` |
+| 机械臂单次回 HOME | `home-arm.cmd` | `backup-car\home-arm.cmd` |
+| 递糖演示 | `start-demo.cmd` | `backup-car\start-demo.cmd` |
+| 采集抓取数据 | `collect-red-sweet.cmd` | `backup-car\collect-red-sweet.cmd` |
+| 关机 | `shutdown-car.cmd` | `backup-car\shutdown-car.cmd` |
 
 手动回 HOME 时，等小车开机动作结束、rosbridge 就绪，停下其他控制程序并清空夹爪和运动范围。
 双击对应的脚本，核对 IP 后输入 `MOVE` 并回车。脚本只发一次 3 秒的 HOME 指令（含夹爪），
 不启动递糖，也不改变开机姿态。机械臂没有关节角反馈，请目视确认到位。
 
-备用车入口调用原脚本并传入 `--host 192.168.2.3`。例如在 PowerShell 中运行
-`.\start-demo-3.cmd --check-only`，确认 `MOVE` 后机械臂会回 HOME 并自检。
+`backup-car/` 里的脚本和根目录的同名，只是调用根目录那个并传入 `--host 192.168.2.3`。例如在 PowerShell 中运行
+`.\backup-car\start-demo.cmd --check-only`，确认 `MOVE` 后机械臂会回 HOME 并自检。
 两车共用电脑上的 `start-screen.cmd`。
 
 1. 用网线把电脑与小车连接。
@@ -736,6 +736,7 @@ python .\pc_client\safe_command.py --joints 90 90 90 90 90 90 --time-ms 200
     `live.py`、`live_hub.py`、`webui/` 观众屏幕（根目录 `start-screen.cmd` 可以在演示前单独打开）：
     网页上显示提示、相机画面和机械臂关节角，同样的数据也通过 WebSocket 推给别的界面
     （[docs/LIVE_API.md](docs/LIVE_API.md)）。
+- `backup-car/`：备用车（`192.168.2.3`）的双击入口，见上文“从 Windows 连接小车”。
 - `docs/MEASUREMENTS.md`：相机与机械臂的实测数据、方法学陷阱和对强化学习的结论。
 - `docs/HANDOVER_DEMO.md`：递糖演示的约束、计划和素材采集方法。
 - `docs/REMOTE_SSH_SETUP.md`：可选的一次性配置，让另一台工作站用密钥 SSH 登录小车旁边的电脑；
