@@ -1,7 +1,7 @@
 #!/bin/bash
 # Bring up rosbridge and the Orbbec depth camera for the hand-over demo, each
 # only if it is not already running. Run at boot from the jetson user's crontab
-# (install.sh puts it there); safe to run by hand at any time.
+# (install.sh puts it there). Only the optional --boot-home entry moves the arm.
 #
 # Same launch commands as pc_client/red_rl/run_session.py. Each is started
 # detached, so it keeps running after this script ends. Logs:
@@ -46,6 +46,14 @@ start() {   # name env launch log check
 }
 
 sleep "$BOOT_DELAY_S"
+# The PC fallback runs this script via bash -s without arguments. Keep homing
+# ahead of rosbridge so the demo can't start while the arm is moving.
+if [[ ${1:-} == --boot-home ]] && ! bridge_up; then
+  home_script="$(dirname "$0")/boot_home.py"
+  say "HOME: checking the controller before starting rosbridge"
+  timeout 25s bash -c "$CAMERA_ENV"' && exec python3 "$1" --execute' _ "$home_script" ||
+    say "HOME: skipped or failed; continuing with the demo services"
+fi
 start rosbridge "$BRIDGE_ENV" "$BRIDGE_LAUNCH" /tmp/rosmaster_rosbridge.log bridge_up
 bridge=$?
 start camera "$CAMERA_ENV" "$CAMERA_LAUNCH $CAMERA_ARGS" /tmp/rosmaster_camera.log camera_up

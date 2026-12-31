@@ -1,5 +1,6 @@
 import contextlib
 import io
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from unittest import mock
 import numpy
 
 from pc_client.handover import start_demo as sd
+from jetson.autostart import boot_home
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -292,6 +294,40 @@ class FallbackTests(unittest.TestCase):
 
 
 class CarScriptTests(unittest.TestCase):
+    def test_boot_home_matches_the_demo_and_can_only_claim_once(self):
+        self.assertEqual(boot_home.HOME_POSE, sd.arm_control.HOME_POSE)
+        self.assertEqual(boot_home.HOMING_TIME_MS, sd.arm_control.HOMING_TIME_MS)
+        self.assertEqual(boot_home.TOPIC, sd.arm_control.COMMAND_TOPIC)
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / 'sent'
+            self.assertFalse(boot_home.claim_boot(marker, boot_home.BOOT_WINDOW_S))
+            self.assertTrue(boot_home.claim_boot(marker, 35))
+            self.assertFalse(boot_home.claim_boot(marker, 36))
+
+    def test_boot_home_requires_one_local_controller(self):
+        node = mock.Mock()
+        node.get_name.return_value = 'home'
+        gid = bytes.fromhex('01 0f f2 9c 33 0e')
+        controller = SimpleNamespace(node_name='YB_Node', endpoint_gid=gid)
+        local = SimpleNamespace(node_name='home', endpoint_gid=gid[:4] + b'xx')
+        node.get_publishers_info_by_topic.return_value = [local]
+        with mock.patch.object(Path, 'read_text', return_value='micro_ros_agent\n') as read:
+            for readers in ([], [controller, controller]):
+                node.get_subscriptions_info_by_topic.return_value = readers
+                self.assertFalse(boot_home.local_controller(node))
+            node.get_subscriptions_info_by_topic.return_value = [controller]
+            self.assertTrue(boot_home.local_controller(node))
+            local.endpoint_gid = bytes.fromhex('01 0f ff ff 33 0e')
+            self.assertFalse(boot_home.local_controller(node))
+            # An agent started before the network keeps the loopback host id,
+            # which matches no later node; its PID must still be the agent's.
+            controller.endpoint_gid = bytes.fromhex('01 0f 7f 01 33 0e')
+            self.assertTrue(boot_home.local_controller(node))
+            read.return_value = 'another_process'
+            self.assertFalse(boot_home.local_controller(node))
+            controller.endpoint_gid = local.endpoint_gid = gid
+            self.assertFalse(boot_home.local_controller(node))
+
     def test_the_car_starts_what_the_collector_starts(self):
         script = (REPO / 'jetson' / 'autostart' / 'rosmaster_demo_services.sh').read_text()
         session = (REPO / 'pc_client' / 'red_rl' / 'run_session.py').read_text()
