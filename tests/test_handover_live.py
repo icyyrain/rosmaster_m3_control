@@ -120,7 +120,7 @@ class StateTests(unittest.TestCase):
         turned[0] = 60
         state.apply(dict(event='arm', pose=turned, time_ms=0, t=10.0))
         arm = state.snapshot()['arm']
-        self.assertEqual(arm['yaw_deg'], -30.0)
+        self.assertEqual(arm['yaw_deg'], 30.0)             # J1 < 90 turns left (positive yaw)
         self.assertAlmostEqual(arm['side_mm'][-1][0], tip[0], delta=3.0)  # same reach, turned
 
     def test_video_goes_stale(self):

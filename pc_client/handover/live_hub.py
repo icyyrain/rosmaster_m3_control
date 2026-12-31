@@ -50,6 +50,9 @@ from pc_client.handover import live
 
 PAGE = Path(__file__).resolve().parent / 'webui' / 'index.html'
 JOINT_NAMES = ['J1：底座旋转', 'J2：大臂', 'J3：小臂', 'J4：腕部俯仰', 'J5：腕部旋转', 'J6：夹爪']
+# The physical J1 servo turns opposite to the URDF (larger command turns right;
+# see deliver.J1_SERVO_SIGN and reach_candy.J_ALIGN).
+J1_SERVO_SIGN = -1
 VIDEO_STALE_S = 2.0
 TICK_S = 0.1
 MAX_INGEST_BYTES = 8 * 1024 * 1024
@@ -166,11 +169,12 @@ class LiveState(object):
             span = float(arm_control.GRIPPER_CLOSED - arm_control.GRIPPER_OPEN)
             view['gripper_open'] = round(min(1.0, max(0.0, (arm_control.GRIPPER_CLOSED - joints[5])
                                                       / span)), 2)
-            yaw = math.radians(joints[0] - kinematics.SERVO_ZERO_DEG)
-            view['yaw_deg'] = round(math.degrees(yaw), 1)
+            urdf_yaw = math.radians(joints[0] - kinematics.SERVO_ZERO_DEG)
+            view['yaw_deg'] = round(J1_SERVO_SIGN * math.degrees(urdf_yaw), 1) + 0.0
             # Side view in the arm's own plane, measured along its heading from the
             # turntable axis (34 mm ahead of base_link), so turning does not shorten it.
-            cos, sin = math.cos(yaw), math.sin(yaw)
+            # chain_points_mm uses the URDF sign, so un-rotate with urdf_yaw.
+            cos, sin = math.cos(urdf_yaw), math.sin(urdf_yaw)
             points = kinematics.chain_points_mm(joints)
             ax, ay = float(points[1][0]), float(points[1][1])
             view['side_mm'] = [[round(ax + (float(p[0]) - ax) * cos + (float(p[1]) - ay) * sin, 1),
