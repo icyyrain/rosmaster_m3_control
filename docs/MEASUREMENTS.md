@@ -203,18 +203,27 @@ running on officepc. The car clock was matched to the PC with a small TCP echo
 per second). A temporary node on the car logged when each command arrived.
 Medians unless stated.
 
-One real pick with the step expert, 9 moving steps, sweet held:
+Two real picks with the step expert, 9 moving steps each, sweet held both
+times: one before and one after the per-step computing was batched (`98a3c0b`).
 
-| stage | median | range |
+| stage | before | after |
 | --- | --- | --- |
-| colour frame, camera stamp to PC | 120 ms | 105-201 ms |
-| PC, frame arrival to command sent | 150 ms | 123-255 ms |
-| command, PC to a ROS 2 node on the car | 10 ms | 3-56 ms |
-| **camera stamp to command on the car** | **289 ms** | 247-411 ms |
+| colour frame, camera stamp to PC | 120 ms (105-201) | 186 ms (107-208) |
+| PC, frame arrival to command sent | 146 ms (118-252) | **44 ms (40-48)** |
+| command, PC to a ROS 2 node on the car | 10 ms (3-56) | 8 ms (4-79) |
+| **camera stamp to command on the car** | **298 ms** (247-411) | **242 ms** (175-272) |
+| time per step | 0.79 s | 0.72 s |
 
-The last row was measured directly, both ends on the car's clock. Adding the
-servo onset below, **camera stamp to the arm starting to move is about 0.41 s**.
-That sum was not measured in one run.
+The second and fourth rows leave out the first step, whose frame could not be
+matched for certain. The fourth row was measured directly, both ends on the
+car's clock. Adding about 124 ms of servo onset (below), **camera stamp to the
+arm starting to move went from about 0.42 s to about 0.37 s**. That sum was not
+measured in one run.
+
+The computing fell by 100 ms but the loop only by about 55, because the camera
+frames happened to arrive later in the second pick. The change does not touch
+that part. A still-arm test the same day gave 123 ms for it (see the throttle
+table), so 186 ms is not fully explained.
 
 **Servo onset**, 6 degree steps on joint 1, from the command reaching the car
 to the first frame that shows motion, five steps each:
@@ -244,28 +253,58 @@ Most of the colour delay is already there on the car, before the network.
 Stamps are in the driver's `device` time domain; which moment of the exposure
 they mark was not checked, so the true age of a picture may be a little more.
 
-**Computing on officepc**:
+**What the colour delay is made of**, arm still, two rounds per setting. Columns
+are roslibpy's `throttle_rate` for colour and for depth (ms) and `queue_length`;
+delays are median / 95th percentile.
 
-| work | median | source |
+| colour, depth, queue | rate | stamp to PC | of that, car node to PC | wait for next frame | command to car |
+| --- | --- | --- | --- | --- | --- |
+| **100, 200, 1 (in use)** | 10 Hz | 123 / 169 ms | 33 ms | 51 ms | 9 / 58 ms |
+| 100, none, 1 | 10 Hz | 118 / 134 ms | 30 ms | 49 ms | 9 / 18 ms |
+| 66, 200, 1 | 14 Hz | 131 / 203 ms | 51 ms | 39 ms | 13 / 67 ms |
+| 33, 200, 1 | 23 Hz | 122 / 180 ms | 37 ms | 22 ms | 15 / 76 ms |
+| 0, 200, 1 | 30 Hz | 116 / 170 ms | 30 ms | 19 ms | 18 / 66 ms |
+| 0, none, 1 | 30 Hz | 108 / 125 ms | 21 ms | 18 ms | 11 / 26 ms |
+| 90, 200, 0 | 10 Hz | 103 / 149 ms | 12 ms | 51 ms | 10 / 46 ms |
+| 60, 200, 0 | 12 Hz | 106 / 146 ms | 17 ms | 42 ms | 8 / 48 ms |
+
+- **About 88 ms is spent before rosbridge**, in the camera and its driver,
+  whatever the setting. The raw topic is no faster (92 ms), so JPEG encoding is
+  not the cause.
+- **With `queue_length=1` rosbridge holds a frame** until the throttle time has
+  passed. With 0 it drops frames until then and sends the next one at once.
+- **Depth gets in the way.** Its 450 KB frames share the connection: with queue
+  0, a colour frame right behind a depth frame took 55 ms from the car node to
+  the PC, the others 12 ms. It is also behind most of the slow commands.
+
+Not done: queue 0 with colour at 90 ms in `reach_candy.Streams` should save
+about 20 ms on colour and 16 ms on depth. Fresher depth may shift the height
+readings the closing height was tuned on, so it needs a few real picks to check.
+
+**Computing on officepc**, medians in the same two real picks:
+
+| work | before | after |
 | --- | --- | --- |
-| decode colour | 4 ms | real pick |
-| `find_target` | 16 ms | real pick |
-| `target_blob_geometry` | 19 ms | real pick |
-| `gripper_height` (RANSAC plane) | 38 ms | real pick |
-| `safe_step` (displacement to joint angles) | 63 ms, up to 169 | real pick |
-| step expert's decision | under 0.1 ms | real pick |
-| policy's decision, JAX on the GPU | 0.4 ms, 95th percentile 1.5 | untrained network of the same size |
+| decode colour | 4 ms | 4 ms |
+| colour mask, `find_target` and `target_blob_geometry` | 34 ms | 21 ms |
+| `gripper_height` (RANSAC plane) | 38 ms | 15 ms |
+| `safe_step` (displacement to joint angles) | 63 ms, up to 169 | 1.5 ms, up to 2.4 |
+| step expert's decision | under 0.1 ms | under 0.1 ms |
+
+The new code gave identical poses, detections and heights on 250 random poses,
+40 colour and 40 depth images. A policy's decision took 0.4 ms (95th percentile
+1.5) with JAX on the GPU, on an untrained network of the same size.
 
 A policy also pays the WSL round trip (7.4 ms with the fake environment, see
 `BC_RL_PLAN.md`). No policy was run on the arm for this.
 
 What follows from it:
 
-- **A step takes about 0.8 s** (0.75-0.91 s): 0.6 s of fixed wait after the
-  command (`STEP_SETTLE_S` 1.0 times the 0.6 settle multiplier), up to about
-  0.1 s for the next throttled frame, then the computing.
-- **`safe_step` is the slowest computation**, and the cheapest delay to cut:
-  it changes neither the picture nor the waiting.
+- **A step takes about 0.7 s**: 0.6 s of fixed wait after the command
+  (`STEP_SETTLE_S` 1.0 times the 0.6 settle multiplier), up to about 0.1 s for
+  the next throttled frame, then the computing.
+- **Computing is no longer worth cutting.** What is left is the camera, the
+  servo onset and the fixed wait.
 - **The expert probably looks before the arm has stopped.** It takes the first
   frame arriving 0.6 s after the command, and that frame is already about
   120 ms old, while a 600 ms move needs about 660 ms to reach 95%. This is
