@@ -45,6 +45,7 @@ FLOOR_PENALTY = 25.0             # mm^2 per degree^2 below that
 
 _DELTAS = np.asarray(list(itertools.product(
     range(-JOINT_REACH_DEG, JOINT_REACH_DEG + 1), repeat=4)), dtype=int)
+_STILL = len(_DELTAS) // 2       # the row of _DELTAS that moves nothing
 
 
 def heading(pose):
@@ -69,37 +70,29 @@ def base_to_local(pose, base_mm):
 
 
 def in_bounds(pose):
-    return (pick.J1_BAND[0] <= pose[0] <= pick.J1_BAND[1]
-            and 0 <= pose[1] <= 180 and 0 <= pose[2] <= 180
-            and pick.J4_BAND[0] <= pose[3] <= pick.J4_BAND[1])
+    """Joints 1-4 inside their bands; `pose` may hold an array per joint."""
+    return ((pick.J1_BAND[0] <= pose[0]) & (pose[0] <= pick.J1_BAND[1])
+            & (0 <= pose[1]) & (pose[1] <= 180) & (0 <= pose[2]) & (pose[2] <= 180)
+            & (pick.J4_BAND[0] <= pose[3]) & (pose[3] <= pick.J4_BAND[1]))
 
 
-def _search(pose, origin, target, pitch_sum, band, pitch_penalty):
-    """Best nearby integer pose for `target`; standing still is a candidate."""
-    def cost(candidate, position, delta):
-        tilt = sum(candidate[1:4]) - pitch_sum
-        return (float(np.sum((position - target) ** 2))
-                + MOTION_PENALTY * float(np.sum(np.square(delta)))
-                + pitch_penalty * tilt ** 2
-                + FLOOR_PENALTY * max(0, JOINT2_FLOOR_DEG - candidate[1]) ** 2)
+def _search(pose, positions, target, pitch_sum, band, pitch_penalty):
+    """Index into _DELTAS of the best nearby integer pose for `target`.
 
-    best_pose, best_position = list(pose), origin
-    best_cost = cost(pose, origin, np.zeros(4))
-    for delta in _DELTAS:
-        if not delta.any():
-            continue
-        candidate = list(pose)
-        for joint in range(4):
-            candidate[joint] = int(pose[joint] + delta[joint])
-        if not in_bounds(candidate):
-            continue
-        if abs(sum(candidate[1:4]) - pitch_sum) > band:
-            continue
-        position = kinematics.gripper_mm(candidate)
-        candidate_cost = cost(candidate, position, delta)
-        if candidate_cost < best_cost:
-            best_pose, best_cost, best_position = candidate, candidate_cost, position
-    return best_pose, best_position
+    `positions` are the gripper positions of all those poses. Standing still is
+    always a candidate, and wins a tie.
+    """
+    joints = np.asarray(pose[:4], dtype=int) + _DELTAS
+    tilt = joints[:, 1:].sum(axis=1) - pitch_sum
+    cost = (np.sum((positions - target) ** 2, axis=1)
+            + MOTION_PENALTY * np.sum(_DELTAS ** 2, axis=1)
+            + pitch_penalty * tilt ** 2
+            + FLOOR_PENALTY * np.maximum(0, JOINT2_FLOOR_DEG - joints[:, 1]) ** 2)
+    allowed = in_bounds(joints.T) & (np.abs(tilt) <= band)
+    allowed[_STILL] = True
+    cost = np.where(allowed, cost, np.inf)
+    best = int(np.argmin(cost))
+    return best if cost[best] < cost[_STILL] else _STILL
 
 
 def step(pose, local_mm, pitch_sum):
@@ -109,17 +102,17 @@ def step(pose, local_mm, pitch_sum):
     nearby pose gets closer to the request than standing still.
     """
     request = np.clip(np.asarray(local_mm, dtype=float), -MAX_STEP_MM, MAX_STEP_MM)
-    origin = kinematics.gripper_mm(pose)
+    positions = kinematics.neighbour_grippers_mm(pose, JOINT_REACH_DEG)
+    origin = positions[_STILL]
     target = origin + local_to_base(pose, request)
-    best_pose, best_position = _search(pose, origin, target, pitch_sum,
-                                       TIGHT_PITCH_DEG, 0.0)
-    miss = float(np.linalg.norm(best_position - target))
+    best = _search(pose, positions, target, pitch_sum, TIGHT_PITCH_DEG, 0.0)
+    miss = float(np.linalg.norm(positions[best] - target))
     if miss > FALLBACK_MM:
-        wide_pose, wide_position = _search(pose, origin, target, pitch_sum,
-                                           WIDE_PITCH_DEG, PITCH_PENALTY)
-        if float(np.linalg.norm(wide_position - target)) < miss - 0.5:
-            best_pose, best_position = wide_pose, wide_position
-    return best_pose, base_to_local(pose, best_position - origin)
+        wide = _search(pose, positions, target, pitch_sum, WIDE_PITCH_DEG, PITCH_PENALTY)
+        if float(np.linalg.norm(positions[wide] - target)) < miss - 0.5:
+            best = wide
+    new_pose = [int(pose[joint] + _DELTAS[best][joint]) for joint in range(4)] + list(pose[4:])
+    return new_pose, base_to_local(pose, positions[best] - origin)
 
 
 def offset(pose, local_mm, pitch_sum, max_steps=8):

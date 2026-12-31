@@ -306,8 +306,21 @@ class Streams(object):
         self.depth_topic.unsubscribe()
 
 
+def colour_components(bgr, colour, threshold=DEFAULT_CHROMA):
+    """cv2.connectedComponentsWithStats of the cleaned-up colour mask.
+
+    find_target and target_blob_geometry both start from this. It is most of
+    what either costs (about 15 ms), so a caller that needs both on one frame
+    computes it once and passes it to each as `components`.
+    """
+    mask, _ = chroma_mask(bgr, colour, threshold)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, numpy.ones((5, 5), numpy.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, numpy.ones((9, 9), numpy.uint8))
+    return cv2.connectedComponentsWithStats(mask, connectivity=8)
+
+
 def find_target(bgr, a_star, min_area, previous=None, max_jump=120.0,
-                colour='red'):
+                colour='red', components=None):
     """Locate the coloured target. Returns (cx, cy, area, rivals) or None.
 
     Picking simply the largest red blob is not enough. Human skin also sits
@@ -318,13 +331,15 @@ def find_target(bgr, a_star, min_area, previous=None, max_jump=120.0,
     the last position are eligible, because a sweet on a table cannot
     teleport. Returning None is the honest answer when nothing qualifies; the
     caller skips the step rather than steering from a bad fix.
+
+    `components` is colour_components(bgr, colour, a_star - 128), if the caller
+    already has it.
     """
     # a_star keeps its name and its meaning for red, where a* > a_star is the
     # same test as chroma > a_star - 128 along the red direction.
-    mask, _ = chroma_mask(bgr, colour, a_star - 128)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, numpy.ones((5, 5), numpy.uint8))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, numpy.ones((9, 9), numpy.uint8))
-    count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if components is None:
+        components = colour_components(bgr, colour, a_star - 128)
+    count, labels, stats, centroids = components
     blobs = []
     for label in range(1, count):
         area = int(stats[label, cv2.CC_STAT_AREA])
@@ -345,7 +360,8 @@ def find_target(bgr, a_star, min_area, previous=None, max_jump=120.0,
     return cx, cy, area, rivals
 
 
-def target_blob_geometry(bgr, colour, target_px, threshold=DEFAULT_CHROMA):
+def target_blob_geometry(bgr, colour, target_px, threshold=DEFAULT_CHROMA,
+                         components=None):
     """Shape of the colour component nearest ``target_px``.
 
     In addition to the axis-aligned bounds, return the component's principal
@@ -354,12 +370,13 @@ def target_blob_geometry(bgr, colour, target_px, threshold=DEFAULT_CHROMA):
     of an axis-aligned box.  The principal axis is a line, so its sign is
     deliberately arbitrary; callers choose the sign that points towards the
     clipped edge.
+
+    `components` is colour_components(bgr, colour, threshold), if the caller
+    already has it.
     """
-    mask, _ = chroma_mask(bgr, colour, threshold)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, numpy.ones((5, 5), numpy.uint8))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, numpy.ones((9, 9), numpy.uint8))
-    count, labels, stats, centroids = cv2.connectedComponentsWithStats(
-        mask, connectivity=8)
+    if components is None:
+        components = colour_components(bgr, colour, threshold)
+    count, labels, stats, centroids = components
     if count < 2:
         return None
     candidates = range(1, count)

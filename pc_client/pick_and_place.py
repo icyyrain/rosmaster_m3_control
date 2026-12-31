@@ -437,15 +437,17 @@ class Session(object):
             predicted_observed = (
                 predicted[0] - self.target_offset_px[0],
                 predicted[1] - self.target_offset_px[1])
+        components = reach_candy.colour_components(
+            bgr, self.colour, self.args.a_star - 128)
         found = reach_candy.find_target(
             bgr, self.args.a_star, self.args.min_area, predicted_observed,
-            max_jump=GATE_PX, colour=self.colour)
+            max_jump=GATE_PX, colour=self.colour, components=components)
         if found is None:
             return None
         cx, cy, area, rivals = found
         observed = (cx, cy)
         geometry = reach_candy.target_blob_geometry(
-            bgr, self.colour, observed, self.args.a_star - 128)
+            bgr, self.colour, observed, self.args.a_star - 128, components=components)
         plausible_area = MAX_PLAUSIBLE_AREA_PX
         if (self.lock_clipped_target and geometry is not None
                 and self.target_geometry_initial is not None

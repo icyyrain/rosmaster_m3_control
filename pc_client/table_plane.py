@@ -68,6 +68,15 @@ def to_points(depth):
                         z], axis=2)
 
 
+def pixels_to_points(depth, flat):
+    """to_points for the pixels at flat indices `flat` only, as (n, 3)."""
+    vs, us = numpy.divmod(flat, depth.shape[1])
+    z = depth.ravel()[flat].astype(numpy.float32)
+    return numpy.column_stack([(us - CX_DEPTH) * z / FX_DEPTH,
+                               (vs - CY_DEPTH) * z / FY_DEPTH,
+                               z])
+
+
 def fit_plane(depth, rng, iterations=250):
     """RANSAC plane through the dominant surface, refined by least squares.
 
@@ -75,28 +84,28 @@ def fit_plane(depth, rng, iterations=250):
     camera, so a point between the camera and the table has a positive height.
     Returns None if there is not enough valid depth to trust.
     """
-    points = to_points(depth)
-    valid = (depth > NEAR_MM) & (depth < FAR_MM)
-    pts = points[valid]
-    if len(pts) < MIN_POINTS:
+    valid = numpy.flatnonzero((depth > NEAR_MM) & (depth < FAR_MM))
+    if len(valid) < MIN_POINTS:
         return None
 
-    sample = pts[rng.choice(len(pts), min(15000, len(pts)), replace=False)]
-    best = (None, None, -1)
-    for _ in range(iterations):
-        a, b, c = sample[rng.choice(len(sample), 3, replace=False)]
-        normal = numpy.cross(b - a, c - a)
-        norm = numpy.linalg.norm(normal)
-        if norm < 1e-6:
-            continue
-        normal = normal / norm
-        offset = -float(normal @ a)
-        count = int((numpy.abs(sample @ normal + offset) < INLIER_MM).sum())
-        if count > best[2]:
-            best = (normal, offset, count)
-
-    normal, offset, count = best
-    if normal is None or count < MIN_INLIERS:
+    # Only the sampled pixels become points: the whole frame is 15 times as many.
+    sample = pixels_to_points(
+        depth, valid[rng.choice(len(valid), min(15000, len(valid)), replace=False)])
+    triples = numpy.stack([rng.choice(len(sample), 3, replace=False)
+                           for _ in range(iterations)])
+    a, b, c = (sample[triples[:, corner]] for corner in range(3))
+    normals = numpy.cross(b - a, c - a)
+    norms = numpy.linalg.norm(normals, axis=1)
+    usable = norms >= 1e-6
+    if not usable.any():
+        return None
+    normals = normals[usable] / norms[usable, None]
+    offsets = -numpy.sum(normals * a[usable], axis=1)
+    counts = [int(numpy.count_nonzero(numpy.abs(sample @ normal + offset) < INLIER_MM))
+              for normal, offset in zip(normals, offsets)]
+    best = int(numpy.argmax(counts))
+    normal, offset = normals[best], offsets[best]
+    if counts[best] < MIN_INLIERS:
         return None
 
     inliers = sample[numpy.abs(sample @ normal + offset) < INLIER_MM]
