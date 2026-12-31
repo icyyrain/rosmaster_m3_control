@@ -195,6 +195,83 @@ Six-degree steps on joint 1, several `ArmJoints.time` values.
   micro-ROS, servo, then back through JPEG encode, the WebSocket and decode.
   This is the dead time of any vision-in-the-loop controller built this way.
 
+## Where the latency goes
+
+Measured 2026-12-31 on the primary car, wired at 1 Gbit/s, with the programs
+running on officepc. The car clock was matched to the PC with a small TCP echo
+(0.14 ms round trip, so good to about 0.1 ms; the clocks drift about 0.03 ms
+per second). A temporary node on the car logged when each command arrived.
+Medians unless stated.
+
+One real pick with the step expert, 9 moving steps, sweet held:
+
+| stage | median | range |
+| --- | --- | --- |
+| colour frame, camera stamp to PC | 120 ms | 105-201 ms |
+| PC, frame arrival to command sent | 150 ms | 123-255 ms |
+| command, PC to a ROS 2 node on the car | 10 ms | 3-56 ms |
+| **camera stamp to command on the car** | **289 ms** | 247-411 ms |
+
+The last row was measured directly, both ends on the car's clock. Adding the
+servo onset below, **camera stamp to the arm starting to move is about 0.41 s**.
+That sum was not measured in one run.
+
+**Servo onset**, 6 degree steps on joint 1, from the command reaching the car
+to the first frame that shows motion, five steps each:
+
+| commanded time | last still frame | first moving frame | 95% complete |
+| --- | --- | --- | --- |
+| 200 ms | 81 ms | 113 ms | 287 ms |
+| 600 ms | 106 ms | 142 ms | 658 ms |
+
+The onset lies between the two frames, so about 97 and 124 ms. This includes
+the control board. From sending to seeing the motion on the PC took 213-316 ms,
+in line with the 240-330 ms above.
+
+**Camera and rosbridge**, arm still:
+
+| path | median | 95th percentile |
+| --- | --- | --- |
+| colour JPEG, stamp to a node on the car | 86 ms | 91 ms |
+| depth, stamp to a node on the car | 16 ms | 32 ms |
+| colour to PC, colour only, unthrottled | 112 ms | 132 ms |
+| colour to PC, 10 Hz with depth at 5 Hz | 132 ms | 195 ms |
+| depth to PC, same run | 122 ms | 171 ms |
+| command to the car, no streams | 7 ms | 13 ms |
+| command to the car, with both streams | 11 ms | 70 ms |
+
+Most of the colour delay is already there on the car, before the network.
+Stamps are in the driver's `device` time domain; which moment of the exposure
+they mark was not checked, so the true age of a picture may be a little more.
+
+**Computing on officepc**:
+
+| work | median | source |
+| --- | --- | --- |
+| decode colour | 4 ms | real pick |
+| `find_target` | 16 ms | real pick |
+| `target_blob_geometry` | 19 ms | real pick |
+| `gripper_height` (RANSAC plane) | 38 ms | real pick |
+| `safe_step` (displacement to joint angles) | 63 ms, up to 169 | real pick |
+| step expert's decision | under 0.1 ms | real pick |
+| policy's decision, JAX on the GPU | 0.4 ms, 95th percentile 1.5 | untrained network of the same size |
+
+A policy also pays the WSL round trip (7.4 ms with the fake environment, see
+`BC_RL_PLAN.md`). No policy was run on the arm for this.
+
+What follows from it:
+
+- **A step takes about 0.8 s** (0.75-0.91 s): 0.6 s of fixed wait after the
+  command (`STEP_SETTLE_S` 1.0 times the 0.6 settle multiplier), up to about
+  0.1 s for the next throttled frame, then the computing.
+- **`safe_step` is the slowest computation**, and the cheapest delay to cut:
+  it changes neither the picture nor the waiting.
+- **The expert probably looks before the arm has stopped.** It takes the first
+  frame arriving 0.6 s after the command, and that frame is already about
+  120 ms old, while a 600 ms move needs about 660 ms to reach 95%. This is
+  inferred, not tested. The closing height was tuned on these readings, so do
+  not change the wait without calibrating it again.
+
 ## Holding position
 
 | condition | std dev | range | inliers |
